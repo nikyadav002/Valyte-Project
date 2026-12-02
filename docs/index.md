@@ -44,6 +44,7 @@ setup to finished figure.
 | Command | What it does |
 |---|---|
 | [`valyte supercell nx ny nz`](preprocessing.md#supercell) | Build a supercell from a POSCAR |
+| [`valyte slab h k l`](preprocessing.md#surface-slab) | Slice a surface slab with vacuum, optional layer count, repeat, and Selective Dynamics |
 | [`valyte kpt`](preprocessing.md#k-points-scf-grid) | Write a KPOINTS grid (Monkhorst-Pack or Gamma). Runs interactively if you pass no flags |
 | [`valyte band kpt-gen`](band.md#1-generate-kpoints) | Write a line-mode KPOINTS along a high-symmetry path, Bradley-Cracknell by default |
 | [`valyte potcar`](preprocessing.md#potcar) | Concatenate a POTCAR for the species in a POSCAR |

@@ -82,6 +82,12 @@ COMMAND_KEYS = {
     "bz": _PLOT_SHARED | {"mode", "symprec", "elev", "azim", "width", "height"},
     "kpt": {"spacing", "scheme", "potcar", "no_potcar"},
     "potcar": {"functional", "overrides"},
+    "slab": {
+        "thickness", "layers", "vacuum", "repeat",
+        "fix_layers", "fix_frac",
+        "symmetrize", "center", "orthogonal", "standardize", "primitive",
+        "layer_tol", "symprec",
+    },
     "ipr": {"details"},
     "converge": {"save_data"},
 }
@@ -167,6 +173,16 @@ CONFIG_TEMPLATE = """\
 # functional = "PBE_64"    # PBE_64, PBE_54, PBE_52, PBE, LDA_64, ...
 # [potcar.overrides]
 # Fe = "Fe_pv"
+
+# [slab]
+# thickness = 10.0         # minimum slab thickness in Angstrom
+# vacuum = 15.0            # vacuum thickness in Angstrom
+# symmetrize = false
+# center = true
+# orthogonal = true
+# standardize = true
+# primitive = true
+# layer_tol = 0.25
 """
 
 
@@ -595,7 +611,8 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
         return _check_float(val, key, source, gt=0)
 
     if key in ("bold", "no_bold", "save_data", "fermi", "pdos", "panels",
-               "spin_resolved", "plot", "potcar", "no_potcar", "details"):
+               "spin_resolved", "plot", "potcar", "no_potcar", "details",
+               "symmetrize", "center", "orthogonal", "standardize", "primitive"):
         return _check_bool(val, key, source)
 
     if key == "palette":
@@ -625,10 +642,11 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
     if key in ("xlim", "ylim"):
         return _check_pair(val, key, source)
 
-    if key in ("scale", "width", "height", "lw", "symprec"):
+    if key in ("scale", "width", "height", "lw", "symprec",
+               "thickness", "vacuum", "layer_tol"):
         return _check_float(val, key, source, gt=0)
 
-    if key == "legend_cutoff":
+    if key in ("legend_cutoff", "fix_frac"):
         return _check_float(val, key, source, min_val=0.0, max_val=1.0)
 
     if key == "panel_by":
@@ -650,8 +668,19 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
     if key == "spin_cmap":
         return _check_str(val, key, source)
 
-    if key == "npoints":
+    if key in ("npoints", "layers"):
         return _check_int(val, key, source, min_val=1)
+
+    if key == "fix_layers":
+        return _check_int(val, key, source, min_val=0)
+
+    if key == "repeat":
+        if not isinstance(val, (list, tuple)) or len(val) != 2:
+            raise ConfigError(f"{source}: 'repeat' must be a 2-element list [nx, ny], got {val!r}")
+        return [
+            _check_int(val[0], "repeat[0]", source, min_val=1),
+            _check_int(val[1], "repeat[1]", source, min_val=1),
+        ]
 
     if key == "mode":
         s = _check_str(val, key, source).lower()

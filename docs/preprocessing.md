@@ -1,6 +1,6 @@
 # Pre-processing
 
-Valyte provides three pre-processing utilities for setting up VASP calculations — supercell generation, k-point grids, and automatic POTCAR generation.
+Valyte provides four pre-processing utilities for setting up VASP calculations — supercell generation, surface slab construction, k-point grids, and automatic POTCAR generation.
 
 !!! tip "Band structure k-paths"
     For line-mode KPOINTS (band structure calculations), see [`valyte band kpt-gen`](band.md#1-generate-kpoints) instead.
@@ -26,6 +26,54 @@ valyte supercell 2 2 2
 
 # 3×3×1 slab supercell with custom filenames
 valyte supercell 3 3 1 -i POSCAR_primitive -o POSCAR_3x3x1
+```
+
+---
+
+## Surface Slab
+
+Slice a surface slab along Miller indices `(h k l)` from a bulk structure (`POSCAR`, `CONTCAR`, or `CIF`).
+
+```bash
+valyte slab h k l [options]
+```
+
+By default, the input bulk cell is standardized to its conventional cell before slicing, the `c`-axis is made orthogonal to the surface plane, the slab is centered with exact vacuum thickness, and sites are grouped by species in the same order as the input `POSCAR`.
+
+| Option | Default | Description |
+|---|---|---|
+| `h k l` | *(required)* | Miller indices (negative values like `1 -1 0` are supported) |
+| `-i`, `--input` | `POSCAR` | Input bulk structure file |
+| `-o`, `--output` | `POSCAR_slab` | Output POSCAR filename |
+| `--thickness` | `10.0` | Minimum slab thickness in Å (ignored if `--layers` is set) |
+| `--layers` | — | Exact number of atomic layers along the surface normal |
+| `--vacuum` | `15.0` | Vacuum thickness in Å |
+| `--repeat NX NY` | `1 1` | In-plane supercell repeat along `a` and `b` |
+| `--fix-layers N` | — | Freeze the bottom `N` atomic layers with Selective Dynamics (`F F F`) |
+| `--fix-frac F` | — | Freeze atoms in the bottom fraction (`0`–`1`) of the slab thickness |
+| `--symmetrize` | off | Generate symmetric top and bottom surface terminations |
+| `--center` / `--no-center` | on | Center the slab along `c` |
+| `--orthogonal` / `--no-orthogonal` | on | Make `c` perpendicular to the surface plane |
+| `--standardize` / `--no-standardize` | on | Standardize bulk input to conventional cell before slicing |
+| `--primitive` / `--no-primitive` | on | Reduce to the primitive 2D surface cell |
+| `-t`, `--termination` | `0` | Termination index to write when multiple exist |
+| `--all` | off | Write all unique terminations (`<output>_0`, `<output>_1`, …) |
+| `--list` | off | Print the terminations table without writing any files |
+| `--layer-tol` | `0.25` | Height tolerance in Å for grouping atoms into layers |
+| `--symprec` | `0.01` | Symmetry precision for standardization |
+
+```bash
+# 4-layer (111) slab with 15 Å vacuum, 3×3 surface supercell, bottom 2 layers frozen
+valyte slab 1 1 1 --layers 4 --vacuum 15 --repeat 3 3 --fix-layers 2
+
+# Inspect all symmetric (001) terminations of a compound before writing
+valyte slab 0 0 1 --symmetrize --list
+
+# Write all unique terminations to POSCAR_slab_0, POSCAR_slab_1, ...
+valyte slab 0 0 1 --symmetrize --all
+
+# Freeze bottom half of a 12 Å slab
+valyte slab 1 1 0 --thickness 12 --vacuum 18 --fix-frac 0.5 -o POSCAR_110
 ```
 
 ---

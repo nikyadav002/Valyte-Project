@@ -12,6 +12,7 @@ warnings.filterwarnings("ignore", category=UserWarning, module="pymatgen")
 
 from valyte import __version__
 from valyte.supercell import create_supercell
+from valyte.slab import create_slab
 from valyte.band import generate_band_kpoints, resolve_kpath
 from valyte.bz_plot import plot_brillouin_zone
 from valyte.band_plot import (
@@ -279,6 +280,31 @@ def _build_parser():
     supercell_parser.add_argument("nz", type=int, help="Supercell size z")
     supercell_parser.add_argument("-i", "--input", default="POSCAR", help="Input POSCAR file")
     supercell_parser.add_argument("-o", "--output", default="POSCAR_supercell", help="Output filename")
+
+    # Slab
+    slab_parser = subparsers.add_parser("slab", help="Generate a surface slab from a bulk structure")
+    _add_config_flags(slab_parser)
+    slab_parser.add_argument("h", type=int, help="Miller index h")
+    slab_parser.add_argument("k", type=int, help="Miller index k")
+    slab_parser.add_argument("l", type=int, help="Miller index l")
+    slab_parser.add_argument("-i", "--input", default="POSCAR", help="Input bulk structure file (default: POSCAR)")
+    slab_parser.add_argument("-o", "--output", default="POSCAR_slab", help="Output POSCAR filename (default: POSCAR_slab)")
+    slab_parser.add_argument("--thickness", type=float, default=None, help="Minimum slab thickness in Angstrom (default: 10.0)")
+    slab_parser.add_argument("--layers", type=int, default=None, help="Exact number of atomic layers along the surface normal")
+    slab_parser.add_argument("--vacuum", type=float, default=None, help="Vacuum thickness in Angstrom (default: 15.0)")
+    slab_parser.add_argument("--repeat", nargs=2, type=int, metavar=("NX", "NY"), default=None, help="In-plane supercell repeat along a and b (default: 1 1)")
+    slab_parser.add_argument("--fix-layers", type=int, default=None, help="Freeze the bottom N atomic layers via Selective Dynamics (F F F)")
+    slab_parser.add_argument("--fix-frac", type=_fraction, default=None, help="Freeze atoms in the bottom fraction (0-1) of slab thickness via Selective Dynamics")
+    slab_parser.add_argument("--symmetrize", action=argparse.BooleanOptionalAction, default=None, help="Generate symmetric top/bottom surface terminations")
+    slab_parser.add_argument("--center", action=argparse.BooleanOptionalAction, default=None, help="Center slab along the c-axis (default: on)")
+    slab_parser.add_argument("--orthogonal", action=argparse.BooleanOptionalAction, default=None, help="Make the c vector perpendicular to the surface plane (default: on)")
+    slab_parser.add_argument("--standardize", action=argparse.BooleanOptionalAction, default=None, help="Standardize input bulk to conventional cell before slicing (default: on)")
+    slab_parser.add_argument("--primitive", action=argparse.BooleanOptionalAction, default=None, help="Reduce slab to its primitive 2D surface cell (default: on)")
+    slab_parser.add_argument("-t", "--termination", type=int, default=0, help="Termination index to write when multiple exist (default: 0)")
+    slab_parser.add_argument("--all", dest="write_all", action="store_true", help="Write all unique terminations (<output>_0, <output>_1, ...)")
+    slab_parser.add_argument("--list", dest="list_only", action="store_true", help="List unique terminations without writing POSCAR files")
+    slab_parser.add_argument("--layer-tol", type=float, default=None, help="Height tolerance in Angstrom for grouping atomic layers (default: 0.25)")
+    slab_parser.add_argument("--symprec", type=float, default=None, help="Symmetry precision for standardization (default: 0.01)")
 
     # Band
     band_parser = subparsers.add_parser("band", help="Band structure utilities")
@@ -613,6 +639,57 @@ def main(argv=None):
                 ny=args.ny,
                 nz=args.nz,
                 output=args.output,
+            )
+        except Exception as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+
+    elif args.command == "slab":
+        if args.thickness is not None and args.layers is None:
+            layers = None
+            thickness = args.thickness
+        else:
+            layers = _opt(args.layers, cfg, "slab", "layers", None)
+            thickness = _opt(args.thickness, cfg, "slab", "thickness", 10.0)
+
+        if args.fix_layers is not None or args.fix_frac is not None:
+            fix_layers = args.fix_layers
+            fix_frac = args.fix_frac
+        else:
+            fix_layers = cfg.get("slab", "fix_layers", None)
+            fix_frac = cfg.get("slab", "fix_frac", None)
+
+        vacuum = _opt(args.vacuum, cfg, "slab", "vacuum", 15.0)
+        repeat = tuple(_opt(args.repeat, cfg, "slab", "repeat", [1, 1]))
+        symmetrize = _opt(args.symmetrize, cfg, "slab", "symmetrize", False)
+        center = _opt(args.center, cfg, "slab", "center", True)
+        orthogonal = _opt(args.orthogonal, cfg, "slab", "orthogonal", True)
+        standardize = _opt(args.standardize, cfg, "slab", "standardize", True)
+        primitive = _opt(args.primitive, cfg, "slab", "primitive", True)
+        layer_tol = _opt(args.layer_tol, cfg, "slab", "layer_tol", 0.25)
+        symprec = _opt(args.symprec, cfg, "slab", "symprec", 0.01)
+
+        try:
+            create_slab(
+                poscar_path=args.input,
+                miller_index=(args.h, args.k, args.l),
+                output=args.output,
+                thickness=thickness,
+                layers=layers,
+                vacuum=vacuum,
+                repeat=repeat,
+                fix_layers=fix_layers,
+                fix_frac=fix_frac,
+                symmetrize=symmetrize,
+                center=center,
+                orthogonal=orthogonal,
+                standardize=standardize,
+                primitive=primitive,
+                termination=args.termination,
+                write_all=args.write_all,
+                list_only=args.list_only,
+                layer_tol=layer_tol,
+                symprec=symprec,
             )
         except Exception as e:
             print(f"Error: {e}")

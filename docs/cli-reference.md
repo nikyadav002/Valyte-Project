@@ -42,6 +42,47 @@ valyte supercell 3 3 1 -i POSCAR_primitive -o POSCAR_3x3x1
 
 ---
 
+## `valyte slab`
+
+Generate surface slab(s) from a bulk structure along Miller indices `(h k l)`.
+
+```bash
+valyte slab h k l [options]
+```
+
+| Argument / Option | Default | Description |
+|---|---|---|
+| `h k l` | *(required)* | Miller indices (e.g. `1 1 1` or `1 -1 0`) |
+| `-i`, `--input` | `POSCAR` | Input bulk structure file |
+| `-o`, `--output` | `POSCAR_slab` | Output POSCAR filename |
+| `--thickness` | `10.0` | Minimum slab thickness in Å |
+| `--layers` | — | Exact number of atomic layers along the surface normal |
+| `--vacuum` | `15.0` | Vacuum thickness in Å |
+| `--repeat NX NY` | `1 1` | In-plane supercell repeat along `a` and `b` |
+| `--fix-layers N` | — | Freeze the bottom `N` atomic layers via Selective Dynamics (`F F F`) |
+| `--fix-frac F` | — | Freeze atoms in the bottom fraction (`0`–`1`) of the slab thickness |
+| `--symmetrize` / `--no-symmetrize` | off | Generate symmetric top/bottom terminations |
+| `--center` / `--no-center` | on | Center slab along `c` |
+| `--orthogonal` / `--no-orthogonal` | on | Make `c` perpendicular to the surface plane |
+| `--standardize` / `--no-standardize` | on | Standardize bulk input to conventional cell before slicing |
+| `--primitive` / `--no-primitive` | on | Reduce to the primitive 2D surface cell |
+| `-t`, `--termination` | `0` | Termination index to write when multiple exist |
+| `--all` | off | Write all unique terminations (`<output>_0`, `<output>_1`, …) |
+| `--list` | off | Print unique terminations without writing files |
+| `--layer-tol` | `0.25` | Height tolerance in Å for grouping atomic layers |
+| `--symprec` | `0.01` | Symmetry precision for standardization |
+
+**Examples:**
+
+```bash
+valyte slab 1 1 1 --layers 4 --vacuum 15 --repeat 3 3 --fix-layers 2
+valyte slab 0 0 1 --symmetrize --list
+valyte slab 0 0 1 --symmetrize --all
+valyte slab 1 -1 0 --thickness 12 --fix-frac 0.5 -o POSCAR_110
+```
+
+---
+
 ## `valyte kpt`
 
 Generate KPOINTS for SCF or relaxation calculations.
@@ -526,7 +567,7 @@ valyte config [show|init|path] [options]
 3. Project-local config: `./.valyte.toml`
 4. Command-line flags (`--bold`/`--no-bold`, `--save-data`/`--no-save-data`, etc.)
 
-**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[ipr]`, `[converge]`.
+**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[slab]`, `[ipr]`, `[converge]`.
 
 **Examples:**
 

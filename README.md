@@ -87,6 +87,7 @@ walks through a calculation from setup to finished figure.
 | Command | What it does |
 |---|---|
 | `valyte supercell nx ny nz` | Build a supercell from a POSCAR |
+| `valyte slab h k l` | Slice a surface slab with vacuum, optional layer count, in-plane repeat, and Selective Dynamics |
 | `valyte kpt` | Write a KPOINTS grid (Monkhorst-Pack or Gamma). Runs interactively if you pass no flags |
 | `valyte band kpt-gen` | Write a line-mode KPOINTS along a high-symmetry path, Bradley-Cracknell by default |
 | `valyte bz` | Draw the first Brillouin zone with that k-path on it, to check the path before the band run |
