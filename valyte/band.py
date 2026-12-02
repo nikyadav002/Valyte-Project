@@ -12,7 +12,7 @@ try:
 except ImportError:
     from importlib_resources import files as ilr_files
 
-from valyte.potcar import generate_potcar
+from valyte.potcar import DEFAULT_FUNCTIONAL, generate_potcar
 
 
 def resolve_kpath(poscar_path="POSCAR", symprec=0.01, mode="bradcrack"):
@@ -58,7 +58,16 @@ def resolve_kpath(poscar_path="POSCAR", symprec=0.01, mode="bradcrack"):
         raise RuntimeError(f"Error generating K-path: {e}")
 
 
-def generate_band_kpoints(poscar_path="POSCAR", npoints=40, output="KPOINTS", symprec=0.01, mode="bradcrack"):
+def generate_band_kpoints(
+    poscar_path="POSCAR",
+    npoints=40,
+    output="KPOINTS",
+    symprec=0.01,
+    mode="bradcrack",
+    generate_potcar_if_missing=True,
+    potcar_functional=None,
+    potcar_overrides=None,
+):
     """Generate a line-mode KPOINTS file for band structure calculations."""
 
     prim_std, path, kpoints = resolve_kpath(poscar_path, symprec=symprec, mode=mode)
@@ -103,9 +112,18 @@ def generate_band_kpoints(poscar_path="POSCAR", npoints=40, output="KPOINTS", sy
             f"{standard_filename}."
         )
 
+    if not generate_potcar_if_missing:
+        return
+
+    functional = potcar_functional or DEFAULT_FUNCTIONAL
     try:
-        print("Generating POTCAR (VASP-recommended, PBE_64)...")
-        generate_potcar(poscar_path=poscar_path, output="POTCAR")
+        print(f"Generating POTCAR (VASP-recommended, {functional})...")
+        generate_potcar(
+            poscar_path=poscar_path,
+            functional=functional,
+            output="POTCAR",
+            overrides=potcar_overrides,
+        )
     except Exception as e:
         print(f"Warning: could not generate POTCAR: {e}")
         print("Proceeding without POTCAR generation.")

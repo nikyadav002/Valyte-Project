@@ -108,6 +108,7 @@ walks through a calculation from setup to finished figure.
 | `valyte ipr` | Inverse participation ratio from a PROCAR, for judging localization |
 | `valyte bandgap` | Print the band gap and nothing else |
 | `valyte converge` | Per-step energy, force and pressure table for a structural relaxation |
+| `valyte config` | Inspect or generate a user configuration file (`show`, `init`, `path`) |
 
 A couple of these need the right flags set in VASP: `--tricolor` and
 `--spin-texture` read projections out of `vasprun.xml`, so the run needs
@@ -126,12 +127,57 @@ take the same output flags, so once you know them they work everywhere:
 | `--dpi` | Resolution for raster output (default 400) |
 | `--no-bold` | Lighter type and thinner lines, closer to a journal house style |
 | `--style {default,xkcd,legacy,lines,dark,neon,grid}` | Overall look: hand-drawn `xkcd`, classic `legacy`, `lines` without DOS fills, `dark` and `neon` for dark slides, `grid` with light grid lines |
+| `--config PATH` | Use a specific TOML config file instead of auto-discovery |
+| `--no-config` | Ignore all user and local config files for this run |
 
 A few small exceptions: `valyte effmass` only draws its fit if you ask for it
 with `--plot`, `valyte bz` has no numbers to save so it has no `--save-data`,
 `valyte converge` takes `--save-data` even though it prints a table rather
 than a figure, and `valyte ipr` always writes `ipr_procar.dat` (pass `-o` to
 name it something else).
+
+### Configuration
+
+If you keep passing the same flags on every run (`--style legacy --format pdf --no-bold`, or a different POTCAR set), put them in a TOML config file once instead:
+
+```bash
+valyte config init              # create ~/.config/valyte/config.toml
+valyte config init --local      # create ./.valyte.toml for the current project
+valyte config show              # print active config files and merged settings
+valyte config path              # print config file search paths
+```
+
+Valyte looks for a global config at `~/.config/valyte/config.toml` (or `$XDG_CONFIG_HOME/valyte/config.toml`, `~/.valyte.toml`, `~/.valyterc`, or `$VALYTE_CONFIG`), then layers a project-local `./.valyte.toml` on top if one exists. Command-line flags always win over config files, and boolean options can be flipped back on the CLI (for example `--bold` overrides `bold = false`, and `--no-save-data` overrides `save_data = true`).
+
+```toml
+# Shared defaults across commands
+style = "legacy"
+format = "pdf"
+dpi = 600
+font = "Helvetica"
+bold = false
+palette = "muted"
+
+# Element/orbital colours for DOS and combined plots
+[colors]
+"Fe(d)" = "#D55E00"
+"O(p)" = "#0072B2"
+
+# Per-command overrides
+[dos]
+xlim = [-5, 5]
+fermi = true
+
+[band]
+ylim = [-3, 3]
+
+[potcar]
+functional = "PBE_54"
+[potcar.overrides]
+Fe = "Fe_pv"
+```
+
+Pass `--config PATH` to load one specific file, or `--no-config` to fall back to built-in defaults for a single command.
 
 Every command has `--help` if you just want to see what's there, and the
 [CLI reference](https://valyte-project.readthedocs.io/en/latest/cli-reference/)

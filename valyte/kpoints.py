@@ -3,7 +3,7 @@
 import os
 from pymatgen.core import Structure
 from pymatgen.io.vasp.inputs import Kpoints
-from valyte.potcar import generate_potcar
+from valyte.potcar import DEFAULT_FUNCTIONAL, generate_potcar
 
 
 def _resolve_poscar(poscar_path):
@@ -54,6 +54,8 @@ def generate_kpoints(
     scheme="gamma",
     output="KPOINTS",
     generate_potcar_if_missing=True,
+    potcar_functional=None,
+    potcar_overrides=None,
 ):
     """Generate a KPOINTS file from a POSCAR without prompting."""
     poscar_path = _resolve_poscar(poscar_path)
@@ -74,16 +76,28 @@ def generate_kpoints(
         return
 
     if not os.path.exists(potcar_file):
+        functional = potcar_functional or DEFAULT_FUNCTIONAL
         try:
-            print("\nPOTCAR not found. Generating POTCAR (VASP-recommended, PBE_64)...")
-            generate_potcar(poscar_path=poscar_path, output=potcar_file)
+            print(f"\nPOTCAR not found. Generating POTCAR (VASP-recommended, {functional})...")
+            generate_potcar(
+                poscar_path=poscar_path,
+                functional=functional,
+                output=potcar_file,
+                overrides=potcar_overrides,
+            )
         except Exception as e:
             print(f"Warning: could not generate POTCAR: {e}")
     else:
         print("POTCAR already exists; skipping generation.")
 
 
-def generate_kpoints_interactive():
+def generate_kpoints_interactive(
+    default_spacing=0.04,
+    default_scheme="gamma",
+    generate_potcar_if_missing=True,
+    potcar_functional=None,
+    potcar_overrides=None,
+):
     """Interactively generate a KPOINTS file based on POSCAR and user input."""
     print("\nValyte K-Point Generator")
 
@@ -93,24 +107,40 @@ def generate_kpoints_interactive():
         print(f"Error: {e}")
         return
 
+    norm_default_scheme = _normalize_scheme(default_scheme)
+    mp_tag = " (Default)" if norm_default_scheme == "MP" else ""
+    gamma_tag = " (Default)" if norm_default_scheme == "Gamma" else ""
+
     print("\nSelect K-Mesh Scheme:")
-    print("  1. Monkhorst-Pack")
-    print("  2. Gamma (Default)")
+    print(f"  1. Monkhorst-Pack{mp_tag}")
+    print(f"  2. Gamma{gamma_tag}")
 
     choice = input("   > ").strip()
-    scheme = "mp" if choice == "1" else "gamma"
+    if choice == "1":
+        scheme = "mp"
+    elif choice == "2":
+        scheme = "gamma"
+    else:
+        scheme = "mp" if norm_default_scheme == "MP" else "gamma"
 
     print("\nEnter K-Spacing (units of 2π/Å):")
-    print("   Typical values: 0.03 - 0.04")
+    print(f"   Typical values: 0.03 - 0.04 (Default: {default_spacing:g})")
 
     try:
         kspacing_str = input("   > ").strip()
-        kspacing = float(kspacing_str) if kspacing_str else 0.04
+        kspacing = float(kspacing_str) if kspacing_str else default_spacing
     except ValueError:
         print("Error: invalid number.")
         return
 
     try:
-        generate_kpoints(poscar_path=poscar_path, kspacing=kspacing, scheme=scheme)
+        generate_kpoints(
+            poscar_path=poscar_path,
+            kspacing=kspacing,
+            scheme=scheme,
+            generate_potcar_if_missing=generate_potcar_if_missing,
+            potcar_functional=potcar_functional,
+            potcar_overrides=potcar_overrides,
+        )
     except Exception as e:
         print(f"Error: {e}")

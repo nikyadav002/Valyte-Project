@@ -64,6 +64,7 @@ setup to finished figure.
 | [`valyte bandgap`](cli-reference.md#valyte-bandgap) | Print the band gap and nothing else |
 | [`valyte converge`](converge.md) | Per-step energy, force and pressure table for a structural relaxation |
 | [`valyte bz`](bz.md) | First Brillouin zone with the suggested high-symmetry k-path |
+| [`valyte config`](cli-reference.md#valyte-config) | Inspect or generate a user configuration file for persistent defaults |
 
 A couple of these need the right flags set in VASP: `--tricolor` and
 `--spin-texture` read projections out of `vasprun.xml`, so the run needs

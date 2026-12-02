@@ -64,7 +64,8 @@ def warn_missing_selection(pdos, plotting_config):
 _ORB_RANK = {"s": 0, "p": 1, "d": 2, "f": 3}
 
 
-def _panel_styles(panels, group_by, x_mask, palette, colors, minor_color=None):
+def _panel_styles(panels, group_by, x_mask, palette, colors, minor_color=None,
+                  default_colors=None):
     """Colour every series of a panel figure in one pass, keyed by entity.
 
     Returns {(panel_index, series_index): style}. The entity is the orbital in
@@ -95,7 +96,8 @@ def _panel_styles(panels, group_by, x_mask, palette, colors, minor_color=None):
 
     order = sorted(range(len(flat)), key=lambda i: (entity_rank(flat[i]), i))
     styles = assign_styles([flat[i] for i in order], palette=palette,
-                           colors=colors, explicit=True, minor_color=minor_color)
+                           colors=colors, explicit=True, minor_color=minor_color,
+                           default_colors=default_colors)
     return {where[i]: st for i, st in zip(order, styles)}
 
 
@@ -341,6 +343,7 @@ def plot_dos(
     fontsize=None,
     palette=None,
     style=None,
+    default_colors=None,
 ):
     """Plot total and projected DOS with the Valyte style.
 
@@ -380,7 +383,8 @@ def plot_dos(
     series = _collect_series(dos, pdos, items_to_plot, x_mask, is_spin_polarized)
     styles = assign_styles(series, palette=palette, colors=colors,
                            cutoff=legend_cutoff, explicit=bool(plotting_config),
-                           minor_color=st.minor_color)
+                           minor_color=st.minor_color,
+                           default_colors=default_colors)
 
     max_visible_y = max((s["y_up"][x_mask].max(initial=0.0) for s in series), default=0.0)
     min_visible_y = 0
@@ -496,6 +500,7 @@ def plot_dos_panels(
     fontsize=None,
     palette=None,
     style=None,
+    default_colors=None,
 ):
     """Plot DOS as vertically stacked panels — one per element (or per orbital).
 
@@ -612,7 +617,8 @@ def plot_dos_panels(
     y_total_up = dos.spin_up
     y_total_down = -dos.spin_down
 
-    styles = _panel_styles(panels, group_by, x_mask, palette, colors, st.minor_color)
+    styles = _panel_styles(panels, group_by, x_mask, palette, colors, st.minor_color,
+                           default_colors=default_colors)
 
     for idx, (panel_label, series) in enumerate(panels):
         ax = axes[idx]

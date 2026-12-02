@@ -159,7 +159,7 @@ def load_color_file(filepath):
 
 
 def assign_styles(series, palette=None, colors=None, cutoff=0.10, explicit=False,
-                  warn=print, minor_color=None):
+                  warn=print, minor_color=None, default_colors=None):
     """Decide colour, line style and legend membership for each DOS series.
 
     Parameters
@@ -182,6 +182,10 @@ def assign_styles(series, palette=None, colors=None, cutoff=0.10, explicit=False
         series is shown, in the given order, whatever its size.
     minor_color : str, optional
         Colour for series left out of the legend (default MINOR_COLOR).
+    default_colors : dict, optional
+        Lower-priority per-series colours (e.g. from ``[colors]`` in a user
+        config file). Applied only to series already shown; unused keys for
+        elements absent from the current calculation do not trigger warnings.
 
     Returns
     -------
@@ -193,6 +197,8 @@ def assign_styles(series, palette=None, colors=None, cutoff=0.10, explicit=False
         raise ValueError(f"legend cutoff must be between 0 and 1, got {cutoff}")
 
     mapping, palette_override = split_colors(colors)
+    defaults = normalize_mapping(default_colors) if default_colors else {}
+    effective = {**defaults, **mapping}
     colours = palette_override or get_palette(palette)
 
     peaks = [s["peak"] for s in series]
@@ -202,6 +208,9 @@ def assign_styles(series, palette=None, colors=None, cutoff=0.10, explicit=False
     def custom(s):
         for k in (s["label"], s["el"], s.get("orb")):
             if k is not None and k in mapping:
+                return k
+        for k in (s["label"], s["el"], s.get("orb")):
+            if k is not None and k in defaults:
                 return k
         return None
 
@@ -215,7 +224,7 @@ def assign_styles(series, palette=None, colors=None, cutoff=0.10, explicit=False
     # Palette colours a custom mapping already uses are skipped, so an
     # automatic colour never duplicates a hand-picked one.
     used_keys = {custom(series[i]) for i in shown} - {None}
-    claimed = {to_hex(mapping[k]).lower() for k in used_keys}
+    claimed = {to_hex(effective[k]).lower() for k in used_keys}
     free = [c for c in colours if to_hex(c).lower() not in claimed] or colours
 
     grey = minor_color or MINOR_COLOR
@@ -226,7 +235,7 @@ def assign_styles(series, palette=None, colors=None, cutoff=0.10, explicit=False
         s = series[i]
         k = custom(s)
         if k is not None:
-            styles[i].update(color=mapping[k], ls="-", legend=True, rank=rank)
+            styles[i].update(color=effective[k], ls="-", legend=True, rank=rank)
             continue
         group = s.get("key", s["label"])
         if group not in slot_of_key:

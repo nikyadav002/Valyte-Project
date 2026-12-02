@@ -109,6 +109,7 @@ def plot_combined(
     fontsize=None,
     palette=None,
     style=None,
+    default_colors=None,
 ):
     """Plot combined Band Structure and DOS side-by-side.
 
@@ -270,7 +271,8 @@ def plot_combined(
                              is_spin_polarized)
     styles = assign_styles(series, palette=palette, colors=colors,
                            cutoff=legend_cutoff, explicit=user_selected,
-                           minor_color=st.minor_color)
+                           minor_color=st.minor_color,
+                           default_colors=default_colors)
 
     max_visible_dos = max((s["y_up"][dos_x_mask].max(initial=0.0) for s in series), default=0.0)
     min_visible_dos = 0

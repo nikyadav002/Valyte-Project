@@ -14,6 +14,8 @@ valyte [OPTIONS] COMMAND [ARGS]...
 |---|---|
 | `--version` | Show the Valyte version and exit |
 | `--help` | Show available commands and exit |
+| `--config PATH` | Load a specific TOML config file instead of auto-discovery (accepted before or after a subcommand) |
+| `--no-config` | Ignore all user and local config files (accepted before or after a subcommand) |
 
 ---
 
@@ -496,4 +498,43 @@ structure with [`valyte band`](#valyte-band).
 valyte bandgap
 valyte bandgap /path/to/run
 valyte bandgap /path/to/run/vasprun.xml
+```
+
+---
+
+## `valyte config`
+
+Inspect or generate a TOML user configuration file for persistent defaults.
+
+```bash
+valyte config [show|init|path] [options]
+```
+
+| Subcommand / Option | Default | Description |
+|---|---|---|
+| `show` *(default)* | — | Print active config files and merged settings |
+| `path` | — | Print active config files and search paths |
+| `init` | — | Write a commented starter config file |
+| `--local` | off | With `init`: create `./.valyte.toml` instead of the global config |
+| `-o`, `--output` | `~/.config/valyte/config.toml` | With `init`: explicit path to write |
+| `--force` | off | With `init`: overwrite an existing file |
+
+**Precedence (lowest → highest):**
+
+1. Built-in Valyte defaults
+2. Global config: `$VALYTE_CONFIG`, else first found of `~/.config/valyte/config.toml` (respecting `$XDG_CONFIG_HOME`), `~/.valyte.toml`, `~/.valyterc`
+3. Project-local config: `./.valyte.toml`
+4. Command-line flags (`--bold`/`--no-bold`, `--save-data`/`--no-save-data`, etc.)
+
+**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[ipr]`, `[converge]`.
+
+**Examples:**
+
+```bash
+valyte config init
+valyte config init --local
+valyte config show
+valyte config path
+valyte --no-config dos
+valyte dos --config paper.toml
 ```
