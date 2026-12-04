@@ -91,6 +91,11 @@ COMMAND_KEYS = {
     "ipr": {"details"},
     "converge": {"save_data"},
     "diff": {"symprec", "top", "remove_drift", "bond_cutoff", "save_data"},
+    "xrd": _PLOT_SHARED | {
+        "save_data", "wavelength", "two_theta", "fwhm", "profile",
+        "annotate", "label_cutoff", "top", "symprec", "plot",
+        "width", "height",
+    },
 }
 
 SECTION_ALIASES = {
@@ -184,6 +189,14 @@ CONFIG_TEMPLATE = """\
 # standardize = true
 # primitive = true
 # layer_tol = 0.25
+
+# [xrd]
+# wavelength = "CuKa"      # CuKa, MoKa, CoKa, FeKa, ... or wavelength in Angstrom
+# two_theta = [10, 90]
+# profile = "voigt"        # voigt, gaussian, lorentzian, sticks
+# fwhm = 0.25
+# annotate = true
+# label_cutoff = 10.0
 """
 
 
@@ -614,7 +627,7 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
     if key in ("bold", "no_bold", "save_data", "fermi", "pdos", "panels",
                "spin_resolved", "plot", "potcar", "no_potcar", "details",
                "symmetrize", "center", "orthogonal", "standardize", "primitive",
-               "remove_drift"):
+               "remove_drift", "annotate"):
         return _check_bool(val, key, source)
 
     if key == "palette":
@@ -641,12 +654,37 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
         cleaned = val.strip()
         return _resolve_path(cleaned, source) if cleaned else None
 
-    if key in ("xlim", "ylim"):
-        return _check_pair(val, key, source)
+    if key in ("xlim", "ylim", "two_theta"):
+        pair = _check_pair(val, key, source)
+        if key == "two_theta" and (pair[0] < 0 or pair[1] > 180 or pair[0] >= pair[1]):
+            raise ConfigError(
+                f"{source}: 'two_theta' must satisfy 0 <= min < max <= 180, got {val!r}"
+            )
+        return pair
 
     if key in ("scale", "width", "height", "lw", "symprec",
                "thickness", "vacuum", "layer_tol", "bond_cutoff"):
         return _check_float(val, key, source, gt=0)
+
+    if key == "fwhm":
+        return _check_float(val, key, source, min_val=0.0)
+
+    if key == "label_cutoff":
+        return _check_float(val, key, source, min_val=0.0, max_val=100.0)
+
+    if key == "profile":
+        s = _check_str(val, key, source).lower()
+        if s not in ("voigt", "gaussian", "lorentzian", "sticks"):
+            raise ConfigError(
+                f"{source}: unknown XRD profile {val!r}. "
+                "Choose from: voigt, gaussian, lorentzian, sticks"
+            )
+        return s
+
+    if key == "wavelength":
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return _check_float(val, key, source, gt=0)
+        return _check_str(val, key, source)
 
     if key in ("legend_cutoff", "fix_frac"):
         return _check_float(val, key, source, min_val=0.0, max_val=1.0)

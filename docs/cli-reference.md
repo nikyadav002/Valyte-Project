@@ -460,6 +460,48 @@ valyte diff struct_a.vasp struct_b.vasp --remove-drift
 
 ---
 
+## `valyte xrd`
+
+Simulate and plot powder X-ray diffraction (XRD) patterns from one or more crystal structures (`POSCAR`, `CONTCAR`, `CIF`, etc.), with `(hkl)` Bragg reflection labels and a terminal peak table. Passing multiple files stacks their patterns in aligned panels for comparison.
+
+```bash
+valyte xrd [file1 file2 ...] [options]
+```
+
+| Argument / Option | Default | Description |
+|---|---|---|
+| `filepaths` | `POSCAR` | One or more structure files |
+| `-o`, `--output` | `valyte_xrd.png` | Output figure filename |
+| `-w`, `--wavelength` | `CuKa` | Radiation name (`CuKa`, `MoKa`, `CoKa`, `FeKa`, `CrKa`, `AgKa`, `CuKa1`, …) or custom wavelength in Å |
+| `--two-theta MIN MAX` | `10 90` | $2\theta$ range in degrees |
+| `--profile` | `voigt` | Peak shape: `voigt` (pseudo-Voigt), `gaussian`, `lorentzian`, or `sticks` |
+| `--fwhm` | `0.25` | Peak FWHM broadening in degrees (`0` draws sticks) |
+| `--annotate` / `--no-annotate` | on | Label strong Bragg peaks with `(hkl)` indices |
+| `--label-cutoff` | `10` | Minimum relative intensity (0–100%) to annotate |
+| `--top` | `15` | Number of strongest peaks printed in the terminal table (`0` for all) |
+| `--symprec` | `0.01` | Symmetry precision for space group and reflection grouping |
+| `--plot` / `--no-plot` | on | Save XRD figure (`--no-plot` prints only the peak table) |
+| `--width`, `--height` | `6.0`, `3.8` | Plot dimensions in inches |
+| `--save-data` | off | Save plotted profile (or stick peaks) to a `.dat` file named after `-o` |
+| `--format` | from `-o` extension | Output figure format: `png`, `pdf`, or `svg` |
+| `--dpi` | `400` | Output figure resolution in DPI |
+| `--font` | `Arial` (or style font) | Font family |
+| `--fontsize` | `12` | Base font size in points |
+| `--bold` / `--no-bold` | on | Bold vs normal journal font weight |
+| `--style` | `default` | Plot style (`default`, `xkcd`, `legacy`, `lines`, `dark`, `neon`, `grid`) |
+
+**Examples:**
+
+```bash
+valyte xrd
+valyte xrd POSCAR --wavelength MoKa --two-theta 5 60
+valyte xrd phase_a.cif phase_b.cif --style legacy --format pdf
+valyte xrd POSCAR --profile sticks --save-data
+valyte xrd POSCAR --no-plot --top 25
+```
+
+---
+
 ## `valyte combined`
 
 Plot the electronic band structure and the projected DOS side-by-side. The energy axes are automatically aligned relative to the Fermi level (E = 0). Total DOS is never shown; only the projected DOS (PDOS) is plotted.
@@ -598,7 +640,7 @@ valyte config [show|init|path] [options]
 3. Project-local config: `./.valyte.toml`
 4. Command-line flags (`--bold`/`--no-bold`, `--save-data`/`--no-save-data`, etc.)
 
-**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[slab]`, `[diff]`, `[ipr]`, `[converge]`.
+**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[slab]`, `[diff]`, `[xrd]`, `[ipr]`, `[converge]`.
 
 **Examples:**
 

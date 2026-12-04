@@ -110,6 +110,7 @@ walks through a calculation from setup to finished figure.
 | `valyte bandgap` | Print the band gap and nothing else |
 | `valyte converge` | Per-step energy, force and pressure table for a structural relaxation |
 | `valyte diff` | Compare two structures (`POSCAR` vs `CONTCAR` by default): lattice, volume, symmetry, displacements, and bonds |
+| `valyte xrd` | Simulate and plot powder X-ray diffraction patterns with `(hkl)` labels (supports multiple structures) |
 | `valyte config` | Inspect or generate a user configuration file (`show`, `init`, `path`) |
 
 A couple of these need the right flags set in VASP: `--tricolor` and
@@ -119,7 +120,7 @@ that. If a plot comes out empty, that's usually why.
 
 ### Shared options
 
-The commands that draw figures (`dos`, `band`, `combined`, `effmass`, `bz`) all
+The commands that draw figures (`dos`, `band`, `combined`, `effmass`, `bz`, `xrd`) all
 take the same output flags, so once you know them they work everywhere:
 
 | Flag | Effect |

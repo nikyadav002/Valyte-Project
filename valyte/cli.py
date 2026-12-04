@@ -44,6 +44,7 @@ from valyte.effmass import compute_effective_masses, print_results, save_results
 from valyte.effmass_plot import plot_effective_mass
 from valyte.converge import run_converge
 from valyte.diff import run_diff
+from valyte.xrd import VALID_PROFILES, run_xrd
 from valyte.bandgap import get_bandgap
 from valyte.style import STYLE_NAMES
 
@@ -433,6 +434,30 @@ def _build_parser():
     diff_parser.add_argument("--bond-cutoff", type=float, default=None, help="Neighbor search cutoff in Angstrom for bond-length comparison (default: 3.5)")
     diff_parser.add_argument("--save-data", action=argparse.BooleanOptionalAction, default=None, help="Save per-atom displacements to a .dat file")
     diff_parser.add_argument("-o", "--output", default="valyte_diff.dat", help="Output data filename with --save-data (default: valyte_diff.dat)")
+
+    # Powder XRD
+    xrd_parser = subparsers.add_parser("xrd", help="Simulate and plot powder X-ray diffraction (XRD) pattern")
+    _add_config_flags(xrd_parser)
+    xrd_parser.add_argument("filepaths", nargs="*", help="Structure file(s) (default: POSCAR; pass multiple to compare in stacked panels)")
+    xrd_parser.add_argument("-o", "--output", default="valyte_xrd.png", help="Output plot filename (default: valyte_xrd.png)")
+    xrd_parser.add_argument("-w", "--wavelength", default=None, help="Radiation name (CuKa, MoKa, CoKa, FeKa, ...) or wavelength in Angstrom (default: CuKa)")
+    xrd_parser.add_argument("--two-theta", nargs=2, type=float, metavar=("MIN", "MAX"), default=None, help="2theta range in degrees (default: 10 90)")
+    xrd_parser.add_argument("--fwhm", type=float, default=None, help="Peak broadening FWHM in degrees (default: 0.25; 0 for sticks)")
+    xrd_parser.add_argument("--profile", choices=list(VALID_PROFILES), default=None, help="Peak shape: voigt (default), gaussian, lorentzian, or sticks")
+    xrd_parser.add_argument("--annotate", action=argparse.BooleanOptionalAction, default=None, help="Annotate strong Bragg peaks with (hkl) indices (default: on)")
+    xrd_parser.add_argument("--label-cutoff", type=float, default=None, help="Minimum relative intensity (0-100%%) for (hkl) peak labels (default: 10)")
+    xrd_parser.add_argument("--top", type=int, default=None, help="Number of strongest peaks printed in the terminal table (0 for all, default: 15)")
+    xrd_parser.add_argument("--symprec", type=float, default=None, help="Symmetry precision for space group and reflection grouping (default: 0.01)")
+    xrd_parser.add_argument("--plot", action=argparse.BooleanOptionalAction, default=None, help="Save XRD plot image (use --no-plot for table only)")
+    xrd_parser.add_argument("--width", type=float, default=None, help="Plot width in inches (default: 6.0)")
+    xrd_parser.add_argument("--height", type=float, default=None, help="Plot height in inches (default: 3.8)")
+    xrd_parser.add_argument("--save-data", action=argparse.BooleanOptionalAction, default=None, help="Also save XRD data as a .dat named after -o")
+    xrd_parser.add_argument("--format", choices=["png", "pdf", "svg"], default=None, help="Output figure format")
+    xrd_parser.add_argument("--font", default=None, help="Font family (default: Arial, or the style's own font)")
+    xrd_parser.add_argument("--bold", action=argparse.BooleanOptionalAction, default=None, help="Use bold font weight and thicker lines/ticks (use --no-bold for journal style)")
+    xrd_parser.add_argument("--dpi", type=int, default=None, help="Output figure resolution DPI (default: 400)")
+    xrd_parser.add_argument("--fontsize", type=float, default=None, help="Base font size in points; all labels scale with it")
+    xrd_parser.add_argument("--style", choices=STYLE_NAMES, default=None, help="Plot style: default, xkcd, legacy, lines, dark, neon, grid")
 
     # Effective mass
     effmass_parser = subparsers.add_parser("effmass", help="Compute carrier effective masses at VBM/CBM")
@@ -875,6 +900,53 @@ def main(argv=None):
                 bond_cutoff=bond_cutoff,
                 save_data=save_data,
                 output=args.output,
+            )
+        except Exception as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+
+    elif args.command == "xrd":
+        wavelength = _opt(args.wavelength, cfg, "xrd", "wavelength", "CuKa")
+        two_theta = tuple(_opt(args.two_theta, cfg, "xrd", "two_theta", [10.0, 90.0]))
+        fwhm = _opt(args.fwhm, cfg, "xrd", "fwhm", 0.25)
+        profile = _opt(args.profile, cfg, "xrd", "profile", "voigt")
+        annotate = _opt(args.annotate, cfg, "xrd", "annotate", True)
+        label_cutoff = _opt(args.label_cutoff, cfg, "xrd", "label_cutoff", 10.0)
+        top = _opt(args.top, cfg, "xrd", "top", 15)
+        symprec = _opt(args.symprec, cfg, "xrd", "symprec", 0.01)
+        do_plot = _opt(args.plot, cfg, "xrd", "plot", True)
+        width_set = args.width is not None or cfg.get("xrd", "width") is not None
+        height_set = args.height is not None or cfg.get("xrd", "height") is not None
+        width = _opt(args.width, cfg, "xrd", "width", 6.0)
+        height = _opt(args.height, cfg, "xrd", "height", 3.8)
+        save_data = _opt(args.save_data, cfg, "xrd", "save_data", False)
+        fmt = _opt(args.format, cfg, "xrd", "format", None)
+        font = _opt(args.font, cfg, "xrd", "font", None)
+        bold = _opt(args.bold, cfg, "xrd", "bold", True)
+        dpi = _opt(args.dpi, cfg, "xrd", "dpi", 400)
+        fontsize = _opt(args.fontsize, cfg, "xrd", "fontsize", None)
+        style = _opt(args.style, cfg, "xrd", "style", "default")
+
+        try:
+            run_xrd(
+                filepaths=args.filepaths or None,
+                output=_apply_format(args.output, fmt),
+                wavelength=wavelength,
+                two_theta=two_theta,
+                fwhm=fwhm,
+                profile=profile,
+                annotate=annotate,
+                label_cutoff=label_cutoff,
+                top=top,
+                symprec=symprec,
+                do_plot=do_plot,
+                figsize=(width, height) if (width_set or height_set) else None,
+                dpi=dpi,
+                font=font,
+                bold=bold,
+                fontsize=fontsize,
+                style=style,
+                save_data=save_data,
             )
         except Exception as e:
             print(f"Error: {e}")
