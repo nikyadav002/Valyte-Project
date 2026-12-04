@@ -429,6 +429,37 @@ valyte converge --save-data
 
 ---
 
+## `valyte diff`
+
+Compare two crystal structures (`POSCAR` vs `CONTCAR` by default) to inspect structural changes after a relaxation: space group, lattice parameters and volume, minimum-image atomic displacements, and first-shell nearest-neighbor bond lengths.
+
+```bash
+valyte diff [first] [second] [options]
+```
+
+| Argument / Option | Default | Description |
+|---|---|---|
+| `first` | `POSCAR` | Initial structure file, or a calculation directory containing `POSCAR` and `CONTCAR` |
+| `second` | `CONTCAR` | Final structure file (omit when passing a directory or using the current directory) |
+| `--symprec` | `0.01` | Symmetry precision for space-group detection |
+| `--top` | `5` | Number of largest atomic movers to display |
+| `--all` | off | Print displacements for every atom |
+| `--remove-drift` / `--no-remove-drift` | off | Subtract global center-of-mass drift before reporting displacements |
+| `--bond-cutoff` | `3.5` | Neighbor search cutoff in Å for first-shell bond-length comparison |
+| `--save-data` | off | Save per-atom displacements to a `.dat` file |
+| `-o`, `--output` | `valyte_diff.dat` | Output data filename used with `--save-data` |
+
+**Examples:**
+
+```bash
+valyte diff
+valyte diff /path/to/relax
+valyte diff POSCAR CONTCAR --all --save-data
+valyte diff struct_a.vasp struct_b.vasp --remove-drift
+```
+
+---
+
 ## `valyte combined`
 
 Plot the electronic band structure and the projected DOS side-by-side. The energy axes are automatically aligned relative to the Fermi level (E = 0). Total DOS is never shown; only the projected DOS (PDOS) is plotted.
@@ -567,7 +598,7 @@ valyte config [show|init|path] [options]
 3. Project-local config: `./.valyte.toml`
 4. Command-line flags (`--bold`/`--no-bold`, `--save-data`/`--no-save-data`, etc.)
 
-**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[slab]`, `[ipr]`, `[converge]`.
+**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[slab]`, `[diff]`, `[ipr]`, `[converge]`.
 
 **Examples:**
 

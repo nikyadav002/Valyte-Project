@@ -90,6 +90,7 @@ COMMAND_KEYS = {
     },
     "ipr": {"details"},
     "converge": {"save_data"},
+    "diff": {"symprec", "top", "remove_drift", "bond_cutoff", "save_data"},
 }
 
 SECTION_ALIASES = {
@@ -612,7 +613,8 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
 
     if key in ("bold", "no_bold", "save_data", "fermi", "pdos", "panels",
                "spin_resolved", "plot", "potcar", "no_potcar", "details",
-               "symmetrize", "center", "orthogonal", "standardize", "primitive"):
+               "symmetrize", "center", "orthogonal", "standardize", "primitive",
+               "remove_drift"):
         return _check_bool(val, key, source)
 
     if key == "palette":
@@ -643,7 +645,7 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
         return _check_pair(val, key, source)
 
     if key in ("scale", "width", "height", "lw", "symprec",
-               "thickness", "vacuum", "layer_tol"):
+               "thickness", "vacuum", "layer_tol", "bond_cutoff"):
         return _check_float(val, key, source, gt=0)
 
     if key in ("legend_cutoff", "fix_frac"):
@@ -671,7 +673,7 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
     if key in ("npoints", "layers"):
         return _check_int(val, key, source, min_val=1)
 
-    if key == "fix_layers":
+    if key in ("fix_layers", "top"):
         return _check_int(val, key, source, min_val=0)
 
     if key == "repeat":

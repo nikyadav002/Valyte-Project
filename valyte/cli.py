@@ -43,6 +43,7 @@ from valyte.ipr import run_ipr, run_ipr_interactive
 from valyte.effmass import compute_effective_masses, print_results, save_results_dat
 from valyte.effmass_plot import plot_effective_mass
 from valyte.converge import run_converge
+from valyte.diff import run_diff
 from valyte.bandgap import get_bandgap
 from valyte.style import STYLE_NAMES
 
@@ -419,6 +420,19 @@ def _build_parser():
     _add_config_flags(conv_parser)
     conv_parser.add_argument("path", nargs="?", default=".", help="Directory or OSZICAR path (default: .)")
     conv_parser.add_argument("--save-data", action=argparse.BooleanOptionalAction, default=None, help="Save parsed data to valyte_converge.dat")
+
+    # Structure diff
+    diff_parser = subparsers.add_parser("diff", help="Compare two crystal structures (default: POSCAR vs CONTCAR)")
+    _add_config_flags(diff_parser)
+    diff_parser.add_argument("first", nargs="?", default=None, help="Initial structure file or calculation directory (default: POSCAR)")
+    diff_parser.add_argument("second", nargs="?", default=None, help="Final structure file (default: CONTCAR)")
+    diff_parser.add_argument("--symprec", type=float, default=None, help="Symmetry precision for space-group detection (default: 0.01)")
+    diff_parser.add_argument("--top", type=int, default=None, help="Number of largest atomic displacements to print (default: 5)")
+    diff_parser.add_argument("--all", dest="show_all", action="store_true", help="Print displacements for every atom")
+    diff_parser.add_argument("--remove-drift", action=argparse.BooleanOptionalAction, default=None, help="Subtract global center-of-mass drift from atomic displacements")
+    diff_parser.add_argument("--bond-cutoff", type=float, default=None, help="Neighbor search cutoff in Angstrom for bond-length comparison (default: 3.5)")
+    diff_parser.add_argument("--save-data", action=argparse.BooleanOptionalAction, default=None, help="Save per-atom displacements to a .dat file")
+    diff_parser.add_argument("-o", "--output", default="valyte_diff.dat", help="Output data filename with --save-data (default: valyte_diff.dat)")
 
     # Effective mass
     effmass_parser = subparsers.add_parser("effmass", help="Compute carrier effective masses at VBM/CBM")
@@ -839,6 +853,28 @@ def main(argv=None):
             run_converge(
                 path=args.path,
                 save_data=save_data,
+            )
+        except Exception as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+
+    elif args.command == "diff":
+        symprec = _opt(args.symprec, cfg, "diff", "symprec", 0.01)
+        top = _opt(args.top, cfg, "diff", "top", 5)
+        remove_drift = _opt(args.remove_drift, cfg, "diff", "remove_drift", False)
+        bond_cutoff = _opt(args.bond_cutoff, cfg, "diff", "bond_cutoff", 3.5)
+        save_data = _opt(args.save_data, cfg, "diff", "save_data", False)
+        try:
+            run_diff(
+                first=args.first,
+                second=args.second,
+                symprec=symprec,
+                top=top,
+                show_all=args.show_all,
+                remove_drift=remove_drift,
+                bond_cutoff=bond_cutoff,
+                save_data=save_data,
+                output=args.output,
             )
         except Exception as e:
             print(f"Error: {e}")

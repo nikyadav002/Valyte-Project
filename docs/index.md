@@ -64,6 +64,7 @@ setup to finished figure.
 | [`valyte ipr`](ipr.md) | Inverse participation ratio from a PROCAR, for judging localization |
 | [`valyte bandgap`](cli-reference.md#valyte-bandgap) | Print the band gap and nothing else |
 | [`valyte converge`](converge.md) | Per-step energy, force and pressure table for a structural relaxation |
+| [`valyte diff`](cli-reference.md#valyte-diff) | Compare two structures (`POSCAR` vs `CONTCAR`): lattice, symmetry, displacements, and bonds |
 | [`valyte bz`](bz.md) | First Brillouin zone with the suggested high-symmetry k-path |
 | [`valyte config`](cli-reference.md#valyte-config) | Inspect or generate a user configuration file for persistent defaults |
 

@@ -109,6 +109,7 @@ walks through a calculation from setup to finished figure.
 | `valyte ipr` | Inverse participation ratio from a PROCAR, for judging localization |
 | `valyte bandgap` | Print the band gap and nothing else |
 | `valyte converge` | Per-step energy, force and pressure table for a structural relaxation |
+| `valyte diff` | Compare two structures (`POSCAR` vs `CONTCAR` by default): lattice, volume, symmetry, displacements, and bonds |
 | `valyte config` | Inspect or generate a user configuration file (`show`, `init`, `path`) |
 
 A couple of these need the right flags set in VASP: `--tricolor` and
