@@ -663,10 +663,10 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
         return pair
 
     if key in ("scale", "width", "height", "lw", "symprec",
-               "thickness", "vacuum", "layer_tol", "bond_cutoff"):
+               "thickness", "vacuum", "layer_tol"):
         return _check_float(val, key, source, gt=0)
 
-    if key == "fwhm":
+    if key in ("fwhm", "bond_cutoff"):
         return _check_float(val, key, source, min_val=0.0)
 
     if key == "label_cutoff":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
@@ -9,6 +10,13 @@ import numpy as np
 from pymatgen.core import Structure
 from pymatgen.io.vasp.inputs import Poscar
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
+
+# All 27 neighboring lattice translation shifts in {-1, 0, 1}^3 for exact MIC
+# on arbitrary (including non-orthogonal / skewed) crystal lattices.
+_MIC_SHIFTS = np.array(
+    [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)],
+    dtype=float,
+)
 
 
 def _load_structure(path: str) -> Structure:
@@ -52,10 +60,65 @@ def _resolve_structure_pair(
 
 
 def _species_list(structure: Structure) -> list[str]:
-    return [
-        site.specie.symbol if hasattr(site.specie, "symbol") else str(site.specie)
-        for site in structure
-    ]
+    """Return site species labels, handling disordered / partial-occupancy sites."""
+    labels: list[str] = []
+    for site in structure:
+        if site.is_ordered:
+            sp = site.specie
+            labels.append(sp.symbol if hasattr(sp, "symbol") else str(sp))
+        else:
+            labels.append(site.species_string)
+    return labels
+
+
+def _atomic_weights(structure: Structure) -> np.ndarray:
+    """Normalized atomic-mass weights for center-of-mass drift calculations."""
+    weights: list[float] = []
+    for site in structure:
+        try:
+            w = float(site.species.weight)
+        except Exception:
+            w = 0.0
+        weights.append(w if math.isfinite(w) and w > 0 else 0.0)
+    arr = np.asarray(weights, dtype=float)
+    total = float(arr.sum())
+    if total <= 0.0:
+        return np.full(len(structure), 1.0 / len(structure), dtype=float)
+    return arr / total
+
+
+def _align_lattice(mat1: np.ndarray, mat2: np.ndarray) -> np.ndarray:
+    """Rotate *mat2* into *mat1*'s Cartesian orientation via proper Kabsch alignment.
+
+    Prevents averaging rotated representations of the same lattice (e.g.
+    POSCAR vs upper-triangular CIF) from collapsing lattice vectors.
+    """
+    u, _, vt = np.linalg.svd(mat2.T @ mat1)
+    det = float(np.linalg.det(u @ vt))
+    rot = u @ np.diag([1.0, 1.0, 1.0 if det >= 0 else -1.0]) @ vt
+    return mat2 @ rot
+
+
+def _exact_mic(df: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+    """Exact minimum-image fractional displacements for general (skewed) lattices."""
+    wrapped = df - np.round(df)
+    candidates = wrapped[:, None, :] + _MIC_SHIFTS[None, :, :]  # (N, 27, 3)
+    cart = candidates @ matrix                                   # (N, 27, 3)
+    dist2 = np.einsum("ijk,ijk->ij", cart, cart)                 # (N, 27)
+    best = np.argmin(dist2, axis=1)
+    return candidates[np.arange(len(df)), best]
+
+
+def _circular_com_shift(raw_df: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Mass-weighted circular mean fractional shift on the periodic torus."""
+    angles = 2.0 * np.pi * raw_df
+    sin_mean = (weights[:, None] * np.sin(angles)).sum(axis=0)
+    cos_mean = (weights[:, None] * np.cos(angles)).sum(axis=0)
+    return np.where(
+        np.hypot(sin_mean, cos_mean) > 1e-12,
+        np.arctan2(sin_mean, cos_mean) / (2.0 * np.pi),
+        0.0,
+    )
 
 
 def _symmetry_info(structure: Structure, symprec: float = 0.01) -> tuple[str, int] | None:
@@ -69,15 +132,29 @@ def _symmetry_info(structure: Structure, symprec: float = 0.01) -> tuple[str, in
 def _compute_bond_changes(
     s1: Structure,
     s2: Structure,
-    cutoff: float = 3.5,
+    f2_unwrapped: np.ndarray,
+    cutoff: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Track first-shell nearest-neighbor bonds from *s1* to *s2* by pair/image."""
+    """Track first-shell nearest-neighbor bonds from *s1* to *s2* by pair/image.
+
+    Uses *f2_unwrapped* (continuously unwrapped from ``s1.frac_coords``) so
+    atoms crossing periodic cell boundaries never cause full-lattice bond jumps.
+    """
     if len(s1) == 0 or len(s1) != len(s2) or _species_list(s1) != _species_list(s2):
         return []
 
-    neighbors = s1.get_all_neighbors(cutoff)
-    if not any(neighbors):
-        neighbors = s1.get_all_neighbors(5.0)
+    if cutoff is None:
+        neighbors = s1.get_all_neighbors(3.5)
+        if not any(neighbors):
+            neighbors = s1.get_all_neighbors(5.0)
+            if not any(neighbors):
+                return []
+    else:
+        if not math.isfinite(cutoff) or cutoff < 0:
+            raise ValueError(f"bond_cutoff must be a finite number >= 0, got {cutoff}")
+        if cutoff == 0:
+            return []
+        neighbors = s1.get_all_neighbors(cutoff)
         if not any(neighbors):
             return []
 
@@ -100,7 +177,6 @@ def _compute_bond_changes(
     if not pair_bonds:
         return []
 
-    f2 = s2.frac_coords
     lat2 = s2.lattice
     summaries: list[dict[str, Any]] = []
 
@@ -115,7 +191,7 @@ def _compute_bond_changes(
         d1_vals = []
         d2_vals = []
         for i, j, img, d1 in first_shell:
-            df = (f2[j] + np.asarray(img, dtype=float)) - f2[i]
+            df = (f2_unwrapped[j] + np.asarray(img, dtype=float)) - f2_unwrapped[i]
             d2 = float(np.linalg.norm(lat2.get_cartesian_coords(df)))
             d1_vals.append(d1)
             d2_vals.append(d2)
@@ -143,9 +219,12 @@ def compare_structures(
     second: str | None = None,
     symprec: float = 0.01,
     remove_drift: bool = False,
-    bond_cutoff: float = 3.5,
+    bond_cutoff: float | None = None,
 ) -> dict[str, Any]:
     """Compare two crystal structures and return lattice, symmetry, and displacement data."""
+    if bond_cutoff is not None and (not math.isfinite(bond_cutoff) or bond_cutoff < 0):
+        raise ValueError(f"bond_cutoff must be a finite number >= 0, got {bond_cutoff}")
+
     path1, path2 = _resolve_structure_pair(first, second)
     s1 = _load_structure(path1)
     s2 = _load_structure(path2)
@@ -171,23 +250,39 @@ def compare_structures(
 
     displacements: list[dict[str, Any]] = []
     per_species: dict[str, dict[str, float]] = {}
-    drift_vec = None
     drift_mag = 0.0
     max_disp = rms_disp = mean_disp = 0.0
     max_atom = None
+    f2_unwrapped = s2.frac_coords
 
     if sites_comparable and len(s1) > 0:
-        # Minimum-image fractional displacements converted via average lattice
-        # so homogeneous cell strain is separated from internal atomic motion.
-        df = s2.frac_coords - s1.frac_coords
-        df -= np.round(df)
-        avg_matrix = 0.5 * (lat1.matrix + lat2.matrix)
-        dr = df @ avg_matrix
+        # Align lat2 into lat1's Cartesian frame before averaging so rotated
+        # representations (e.g. POSCAR vs CIF) do not cancel lattice vectors.
+        aligned_mat2 = _align_lattice(lat1.matrix, lat2.matrix)
+        avg_matrix = 0.5 * (lat1.matrix + aligned_mat2)
 
-        drift_vec = dr.mean(axis=0)
+        f1 = s1.frac_coords
+        f2 = s2.frac_coords
+        raw_df = f2 - f1
+
+        weights = _atomic_weights(s1)
+        df_com = _circular_com_shift(raw_df, weights)
+        df_rel = _exact_mic(raw_df - df_com[None, :], avg_matrix)
+
+        # Continuous final fractional coordinates for PBC-safe bond tracking
+        f2_unwrapped = f1 + df_com[None, :] + df_rel
+
+        # True mass-weighted COM drift vector in Cartesian coordinates
+        df_com_exact = df_com + (weights[:, None] * df_rel).sum(axis=0)
+        drift_vec = df_com_exact @ avg_matrix
         drift_mag = float(np.linalg.norm(drift_vec))
+
         if remove_drift:
-            dr = dr - drift_vec
+            dr = df_rel @ avg_matrix
+            dr = dr - (weights[:, None] * dr).sum(axis=0)
+        else:
+            df_mic = _exact_mic(raw_df, avg_matrix)
+            dr = df_mic @ avg_matrix
 
         mags = np.linalg.norm(dr, axis=1)
         max_idx = int(np.argmax(mags))
@@ -220,7 +315,11 @@ def compare_structures(
                 "mean": float(el_mags.mean()),
             }
 
-    bond_changes = _compute_bond_changes(s1, s2, cutoff=bond_cutoff) if sites_comparable else []
+    bond_changes = (
+        _compute_bond_changes(s1, s2, f2_unwrapped, cutoff=bond_cutoff)
+        if sites_comparable
+        else []
+    )
 
     return {
         "initial_path": path1,
@@ -354,14 +453,17 @@ def save_diff_dat(result: dict[str, Any], filepath: str = "valyte_diff.dat"):
         fh.write(f"# Final:   {result['final_path']} ({result['formula_final']})\n")
         v1, v2, dv, vpct = result["lattice"]["volume"]
         fh.write(f"# Volume:  {v1:.4f} -> {v2:.4f} A^3 ({dv:+.4f}, {vpct:+.2f}%)\n")
-        fh.write(f"# Max |dr| = {result['max_disp']:.6f} A, RMS |dr| = {result['rms_disp']:.6f} A\n")
-        fh.write("#\n")
-        fh.write(f"# {'Atom':>4s}  {'El':<4s}  {'dx(A)':>10s}  {'dy(A)':>10s}  {'dz(A)':>10s}  {'|dr|(A)':>10s}\n")
-        for d in result["displacements"]:
-            fh.write(
-                f"  {d['index']:4d}  {d['element']:<4s}  {d['dx']:+10.6f}  "
-                f"{d['dy']:+10.6f}  {d['dz']:+10.6f}  {d['dr']:10.6f}\n"
-            )
+        if result["sites_comparable"]:
+            fh.write(f"# Max |dr| = {result['max_disp']:.6f} A, RMS |dr| = {result['rms_disp']:.6f} A\n")
+            fh.write("#\n")
+            fh.write(f"# {'Atom':>4s}  {'El':<4s}  {'dx(A)':>10s}  {'dy(A)':>10s}  {'dz(A)':>10s}  {'|dr|(A)':>10s}\n")
+            for d in result["displacements"]:
+                fh.write(
+                    f"  {d['index']:4d}  {d['element']:<4s}  {d['dx']:+10.6f}  "
+                    f"{d['dy']:+10.6f}  {d['dz']:+10.6f}  {d['dr']:10.6f}\n"
+                )
+        else:
+            fh.write("# Per-atom displacements skipped (atom counts or species ordering differ)\n")
     print(f"Saved data: {filepath}")
 
 
@@ -372,7 +474,7 @@ def run_diff(
     top: int = 5,
     show_all: bool = False,
     remove_drift: bool = False,
-    bond_cutoff: float = 3.5,
+    bond_cutoff: float | None = None,
     save_data: bool = False,
     output: str = "valyte_diff.dat",
 ) -> dict[str, Any]:

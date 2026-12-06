@@ -887,7 +887,7 @@ def main(argv=None):
         symprec = _opt(args.symprec, cfg, "diff", "symprec", 0.01)
         top = _opt(args.top, cfg, "diff", "top", 5)
         remove_drift = _opt(args.remove_drift, cfg, "diff", "remove_drift", False)
-        bond_cutoff = _opt(args.bond_cutoff, cfg, "diff", "bond_cutoff", 3.5)
+        bond_cutoff = _opt(args.bond_cutoff, cfg, "diff", "bond_cutoff", None)
         save_data = _opt(args.save_data, cfg, "diff", "save_data", False)
         try:
             run_diff(
