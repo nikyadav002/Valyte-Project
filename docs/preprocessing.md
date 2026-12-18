@@ -1,9 +1,57 @@
 # Pre-processing
 
-Valyte provides four pre-processing utilities for setting up VASP calculations — supercell generation, surface slab construction, k-point grids, and automatic POTCAR generation.
+Valyte provides five pre-processing utilities for setting up VASP calculations — fetching structures from the Materials Project, supercell generation, surface slab construction, k-point grids, and automatic POTCAR generation.
 
 !!! tip "Band structure k-paths"
     For line-mode KPOINTS (band structure calculations), see [`valyte band kpt-gen`](band.md#1-generate-kpoints) instead.
+
+---
+
+## Fetch from Materials Project
+
+Download crystal structures directly from the [Materials Project](https://next-gen.materialsproject.org/) REST API (v2) using an MP ID, chemical formula, or chemical system — no extra `mp-api` dependency required.
+
+```bash
+export MP_API_KEY="your_api_key"   # free key at https://next-gen.materialsproject.org/api
+valyte fetch mp-149                # writes POSCAR (primitive cell by default)
+```
+
+API key lookup order: `--api-key` → `MP_API_KEY` → `PMG_MAPI_KEY` → `[fetch].api_key` in `~/.config/valyte/config.toml` → `PMG_MAPI_KEY` in `~/.pmgrc.yaml`.
+
+| Option | Default | Description |
+|---|---|---|
+| `QUERY` | *(required)* | MP ID(s) (`mp-149 mp-13`), formula (`SrTiO3`), or chemical system (`Fe-O`) |
+| `-o`, `--output` | `POSCAR` | Output filename (suffixed with `_<id>` when writing multiple structures) |
+| `--format` | from `-o` extension | Output format: `poscar`, `cif`, or `json` |
+| `--cell` | `primitive` | Unit cell representation: `primitive`, `conventional`, or `raw` |
+| `-l`, `--list` | off | Print matching entries without writing files |
+| `--all` | off | Write all matching entries instead of only the top hit |
+| `-n`, `--limit` | `10` | Maximum number of matches for formula/chemsys queries (1–1000) |
+| `--stable` | off | Only thermodynamically stable entries (`is_stable=true`) |
+| `--experimental` | off | Only experimentally observed entries (`theoretical=false`) |
+| `--ehull-max` | — | Maximum energy above hull in eV/atom |
+| `--sort` | `ehull` | Sort order: `ehull`, `gap`, `nsites`, or `eform` |
+| `--symprec` | `0.01` | Symmetry precision for cell standardization |
+| `--force` | off | Overwrite existing output file(s) |
+| `--api-key` | env/config | Explicit Materials Project API key |
+| `--timeout` | `30` | HTTP timeout in seconds |
+
+```bash
+# Conventional cubic Si cell
+valyte fetch mp-149 --cell conventional -o POSCAR_Si
+
+# Browse experimentally observed TiO2 polymorphs sorted by energy above hull
+valyte fetch TiO2 --experimental --list
+
+# Download the lowest-energy stable SrTiO3 entry as CIF
+valyte fetch SrTiO3 --stable --format cif -o SrTiO3.cif
+
+# Fetch multiple specific entries (writes POSCAR_mp-149, POSCAR_mp-13)
+valyte fetch mp-149 mp-13
+
+# Search a chemical system and save all entries within 0.05 eV/atom of the hull
+valyte fetch Fe-O --ehull-max 0.05 --all
+```
 
 ---
 

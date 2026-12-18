@@ -43,6 +43,7 @@ setup to finished figure.
 
 | Command | What it does |
 |---|---|
+| [`valyte fetch QUERY`](preprocessing.md#fetch-from-materials-project) | Download structure(s) from the Materials Project into `POSCAR` |
 | [`valyte supercell nx ny nz`](preprocessing.md#supercell) | Build a supercell from a POSCAR |
 | [`valyte slab h k l`](preprocessing.md#surface-slab) | Slice a surface slab with vacuum, optional layer count, repeat, and Selective Dynamics |
 | [`valyte kpt`](preprocessing.md#k-points-scf-grid) | Write a KPOINTS grid (Monkhorst-Pack or Gamma). Runs interactively if you pass no flags |

@@ -13,6 +13,12 @@ warnings.filterwarnings("ignore", category=UserWarning, module="pymatgen")
 from valyte import __version__
 from valyte.supercell import create_supercell
 from valyte.slab import create_slab
+from valyte.fetch import (
+    VALID_CELLS,
+    VALID_OUTPUT_FORMATS,
+    VALID_SORT_FIELDS,
+    fetch_materials,
+)
 from valyte.band import generate_band_kpoints, resolve_kpath
 from valyte.bz_plot import plot_brillouin_zone
 from valyte.band_plot import (
@@ -282,6 +288,33 @@ def _build_parser():
     supercell_parser.add_argument("nz", type=int, help="Supercell size z")
     supercell_parser.add_argument("-i", "--input", default="POSCAR", help="Input POSCAR file")
     supercell_parser.add_argument("-o", "--output", default="POSCAR_supercell", help="Output filename")
+
+    # Fetch from Materials Project
+    fetch_parser = subparsers.add_parser(
+        "fetch",
+        help="Download crystal structure(s) from the Materials Project",
+    )
+    _add_config_flags(fetch_parser)
+    fetch_parser.add_argument(
+        "queries",
+        nargs="+",
+        metavar="QUERY",
+        help="MP ID(s) (e.g. mp-149 mp-13), chemical formula (e.g. SrTiO3), or chemical system (e.g. Fe-O)",
+    )
+    fetch_parser.add_argument("-o", "--output", default="POSCAR", help="Output filename (default: POSCAR; suffixed with _<id> for multiple structures)")
+    fetch_parser.add_argument("--format", choices=list(VALID_OUTPUT_FORMATS), default=None, help="Output structure format: poscar, cif, or json (inferred from -o extension by default)")
+    fetch_parser.add_argument("--cell", choices=list(VALID_CELLS), default=None, help="Unit cell representation: primitive (default), conventional, or raw")
+    fetch_parser.add_argument("-l", "--list", dest="list_only", action="store_true", help="List matching entries without writing files")
+    fetch_parser.add_argument("--all", dest="write_all", action="store_true", help="Write all matching structures instead of only the top result")
+    fetch_parser.add_argument("-n", "--limit", type=int, default=None, help="Maximum number of matches for formula/chemsys queries (1-1000, default: 10)")
+    fetch_parser.add_argument("--stable", action=argparse.BooleanOptionalAction, default=None, help="Keep only thermodynamically stable entries (is_stable=true)")
+    fetch_parser.add_argument("--experimental", action=argparse.BooleanOptionalAction, default=None, help="Keep only experimentally observed entries (theoretical=false)")
+    fetch_parser.add_argument("--ehull-max", type=float, default=None, help="Maximum energy above hull in eV/atom")
+    fetch_parser.add_argument("--sort", choices=list(VALID_SORT_FIELDS), default=None, help="Sort order for formula/chemsys matches: ehull (default), gap, nsites, or eform")
+    fetch_parser.add_argument("--symprec", type=float, default=None, help="Symmetry precision for primitive/conventional cell standardization (default: 0.01)")
+    fetch_parser.add_argument("--force", action=argparse.BooleanOptionalAction, default=None, help="Overwrite existing output file(s)")
+    fetch_parser.add_argument("--api-key", default=None, help="Materials Project API key (prefer setting MP_API_KEY env var)")
+    fetch_parser.add_argument("--timeout", type=float, default=None, help="HTTP request timeout in seconds (default: 30)")
 
     # Slab
     slab_parser = subparsers.add_parser("slab", help="Generate a surface slab from a bulk structure")
@@ -678,6 +711,42 @@ def main(argv=None):
                 ny=args.ny,
                 nz=args.nz,
                 output=args.output,
+            )
+        except Exception as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+
+    elif args.command == "fetch":
+        output_format = _opt(args.format, cfg, "fetch", "output_format", None)
+        cell = _opt(args.cell, cfg, "fetch", "cell", "primitive")
+        limit = _opt(args.limit, cfg, "fetch", "limit", 10)
+        stable = _opt(args.stable, cfg, "fetch", "stable", False)
+        experimental = _opt(args.experimental, cfg, "fetch", "experimental", False)
+        ehull_max = _opt(args.ehull_max, cfg, "fetch", "ehull_max", None)
+        sort_by = _opt(args.sort, cfg, "fetch", "sort", "ehull")
+        symprec = _opt(args.symprec, cfg, "fetch", "symprec", 0.01)
+        force = _opt(args.force, cfg, "fetch", "force", False)
+        timeout = _opt(args.timeout, cfg, "fetch", "timeout", 30.0)
+        config_api_key = cfg.get("fetch", "api_key", None)
+
+        try:
+            fetch_materials(
+                queries=args.queries,
+                output=args.output,
+                output_format=output_format,
+                cell=cell,
+                list_only=args.list_only,
+                write_all=args.write_all,
+                limit=limit,
+                stable_only=stable,
+                experimental_only=experimental,
+                ehull_max=ehull_max,
+                sort_by=sort_by,
+                symprec=symprec,
+                force=force,
+                api_key=args.api_key,
+                config_api_key=config_api_key,
+                timeout=timeout,
             )
         except Exception as e:
             print(f"Error: {e}")

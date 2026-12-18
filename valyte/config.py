@@ -96,6 +96,10 @@ COMMAND_KEYS = {
         "annotate", "label_cutoff", "top", "symprec", "plot",
         "width", "height",
     },
+    "fetch": {
+        "api_key", "cell", "output_format", "limit", "stable",
+        "experimental", "ehull_max", "sort", "symprec", "timeout", "force",
+    },
 }
 
 SECTION_ALIASES = {
@@ -197,6 +201,16 @@ CONFIG_TEMPLATE = """\
 # fwhm = 0.25
 # annotate = true
 # label_cutoff = 10.0
+
+# [fetch]
+# Prefer setting MP_API_KEY in your environment instead of storing keys here.
+# api_key = ""
+# cell = "primitive"       # primitive, conventional, raw
+# output_format = "poscar" # poscar, cif, json
+# limit = 10
+# experimental = false
+# stable = false
+# sort = "ehull"           # ehull, gap, nsites, eform
 """
 
 
@@ -627,7 +641,7 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
     if key in ("bold", "no_bold", "save_data", "fermi", "pdos", "panels",
                "spin_resolved", "plot", "potcar", "no_potcar", "details",
                "symmetrize", "center", "orthogonal", "standardize", "primitive",
-               "remove_drift", "annotate"):
+               "remove_drift", "annotate", "stable", "experimental", "force"):
         return _check_bool(val, key, source)
 
     if key == "palette":
@@ -663,10 +677,10 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
         return pair
 
     if key in ("scale", "width", "height", "lw", "symprec",
-               "thickness", "vacuum", "layer_tol"):
+               "thickness", "vacuum", "layer_tol", "timeout"):
         return _check_float(val, key, source, gt=0)
 
-    if key in ("fwhm", "bond_cutoff"):
+    if key in ("fwhm", "bond_cutoff", "ehull_max"):
         return _check_float(val, key, source, min_val=0.0)
 
     if key == "label_cutoff":
@@ -678,6 +692,42 @@ def _validate_value(key: str, val: Any, source: str) -> Any:
             raise ConfigError(
                 f"{source}: unknown XRD profile {val!r}. "
                 "Choose from: voigt, gaussian, lorentzian, sticks"
+            )
+        return s
+
+    if key == "api_key":
+        if not isinstance(val, str):
+            raise ConfigError(f"{source}: 'api_key' must be a string")
+        cleaned = val.strip()
+        return cleaned or None
+
+    if key == "cell":
+        s = _check_str(val, key, source).lower()
+        if s not in ("primitive", "conventional", "raw"):
+            raise ConfigError(
+                f"{source}: 'cell' must be 'primitive', 'conventional', or 'raw', got {val!r}"
+            )
+        return s
+
+    if key == "output_format":
+        s = _check_str(val, key, source).lower()
+        if s not in ("poscar", "cif", "json"):
+            raise ConfigError(
+                f"{source}: 'output_format' must be 'poscar', 'cif', or 'json', got {val!r}"
+            )
+        return s
+
+    if key == "limit":
+        n = _check_int(val, key, source, min_val=1)
+        if n > 1000:
+            raise ConfigError(f"{source}: 'limit' must be <= 1000, got {val}")
+        return n
+
+    if key == "sort":
+        s = _check_str(val, key, source).lower()
+        if s not in ("ehull", "gap", "nsites", "eform"):
+            raise ConfigError(
+                f"{source}: 'sort' must be 'ehull', 'gap', 'nsites', or 'eform', got {val!r}"
             )
         return s
 
@@ -915,7 +965,11 @@ class ValyteConfig:
                 display = "band.kpt-gen" if sec_name == "band.kpt_gen" else sec_name
                 lines.append(f"  [{display}]")
                 for k, v in sorted(sec.items()):
-                    lines.append(f"    {k} = {v!r}")
+                    if k == "api_key" and isinstance(v, str) and v:
+                        shown = f"***{v[-4:]}" if len(v) > 8 else "***"
+                        lines.append(f"    {k} = {shown!r}")
+                    else:
+                        lines.append(f"    {k} = {v!r}")
 
         lines.append("")
         return "\n".join(lines)

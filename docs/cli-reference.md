@@ -19,6 +19,43 @@ valyte [OPTIONS] COMMAND [ARGS]...
 
 ---
 
+## `valyte fetch`
+
+Download crystal structure(s) from the Materials Project REST API (v2) by MP ID, chemical formula, or chemical system.
+
+```bash
+valyte fetch QUERY [QUERY ...] [options]
+```
+
+| Argument / Option | Default | Description |
+|---|---|---|
+| `QUERY` | *(required)* | MP ID(s) (`mp-149`), formula (`SrTiO3`), or chemical system (`Fe-O`) |
+| `-o`, `--output` | `POSCAR` | Output filename (suffixed with `_<id>` for multiple structures) |
+| `--format` | from `-o` extension | `poscar`, `cif`, or `json` |
+| `--cell` | `primitive` | `primitive`, `conventional`, or `raw` |
+| `-l`, `--list` | off | List matching entries without writing files |
+| `--all` | off | Write all matching entries instead of only the top hit |
+| `-n`, `--limit` | `10` | Max matches for formula/chemsys queries (1–1000) |
+| `--stable` / `--no-stable` | off | Only thermodynamically stable entries |
+| `--experimental` / `--no-experimental` | off | Only experimentally observed entries |
+| `--ehull-max` | — | Maximum energy above hull (eV/atom) |
+| `--sort` | `ehull` | Sort order: `ehull`, `gap`, `nsites`, or `eform` |
+| `--symprec` | `0.01` | Symmetry precision for cell standardization |
+| `--force` / `--no-force` | off | Overwrite existing output file(s) |
+| `--api-key` | env/config | Materials Project API key (prefer `MP_API_KEY`) |
+| `--timeout` | `30` | HTTP request timeout in seconds |
+
+**Examples:**
+
+```bash
+valyte fetch mp-149
+valyte fetch mp-149 --cell conventional -o POSCAR_Si
+valyte fetch TiO2 --experimental --list
+valyte fetch Fe-O --stable --all
+```
+
+---
+
 ## `valyte supercell`
 
 Generate a supercell from a POSCAR file.
@@ -640,7 +677,7 @@ valyte config [show|init|path] [options]
 3. Project-local config: `./.valyte.toml`
 4. Command-line flags (`--bold`/`--no-bold`, `--save-data`/`--no-save-data`, etc.)
 
-**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[slab]`, `[diff]`, `[xrd]`, `[ipr]`, `[converge]`.
+**Supported sections:** top-level shared keys (`style`, `format`, `dpi`, `font`, `fontsize`, `bold`, `save_data`, `palette`, `colors_file`, `functional`), `[colors]`, `[dos]`, `[band]`, `[band.kpt-gen]`, `[combined]`, `[effmass]`, `[bz]`, `[kpt]`, `[potcar]` (and `[potcar.overrides]`), `[fetch]`, `[slab]`, `[diff]`, `[xrd]`, `[ipr]`, `[converge]`.
 
 **Examples:**
 

@@ -52,7 +52,9 @@ set up.
 
 The one exception is `valyte potcar`, which needs pymatgen to know where your
 pseudopotentials live. The [pymatgen POTCAR setup notes](https://pymatgen.org/installation.html#potcar-setup)
-cover that, and it's a one-time thing.
+cover that, and it's a one-time thing. `valyte fetch` uses the Materials Project
+REST API directly (no `mp-api` package needed) and reads your API key from
+`MP_API_KEY` (or `PMG_MAPI_KEY` / `[fetch]` in `~/.config/valyte/config.toml`).
 
 ## Quick start
 
@@ -86,6 +88,7 @@ walks through a calculation from setup to finished figure.
 
 | Command | What it does |
 |---|---|
+| `valyte fetch QUERY` | Download structure(s) from the Materials Project by MP ID (`mp-149`), formula (`SrTiO3`), or chemsys (`Fe-O`) into `POSCAR` |
 | `valyte supercell nx ny nz` | Build a supercell from a POSCAR |
 | `valyte slab h k l` | Slice a surface slab with vacuum, optional layer count, in-plane repeat, and Selective Dynamics |
 | `valyte kpt` | Write a KPOINTS grid (Monkhorst-Pack or Gamma). Runs interactively if you pass no flags |
