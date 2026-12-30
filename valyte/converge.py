@@ -1,6 +1,7 @@
 """VASP convergence monitoring — OSZICAR/OUTCAR parsing."""
 
 import gzip
+import math
 import os
 import re
 import sys
@@ -22,33 +23,60 @@ def _find_file(directory, name):
     return None
 
 
-# ── OSZICAR parser ────────────────────────────────────────────────────────────
+# ── Numeric & OSZICAR parsing ─────────────────────────────────────────────────
 
+_RE_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?"
+
+# Standard ionic relaxation / static summary line:
+#   1 F= -.10500000E+02 E0= -.10490000E+02  d E =-.100000E-01  mag=  1.2345
 _RE_IONIC = re.compile(
-    r"^\s*(\d+)\s+F=\s*([-+]?\d*\.?\d+(?:[eEdD][+-]?\d+)?)"
-    r"\s+E0=\s*([-+]?\d*\.?\d+(?:[eEdD][+-]?\d+)?)"
-    r"\s+d\s*E\s*=\s*([-+]?\d*\.?\d+(?:[eEdD][+-]?\d+)?)"
+    rf"^\s*(\d+)\s+F=\s*({_RE_NUM})"
+    rf"\s+E0=\s*({_RE_NUM})"
+    rf"(?:\s+d\s*E\s*=\s*({_RE_NUM}))?"
 )
 
-_RE_MAG = re.compile(r"mag=\s*([-+]?\d*\.?\d+(?:[eEdD][+-]?\d+)?)")
+# Molecular dynamics (IBRION = 0) summary line:
+#   1 T=   300. E= -.10400000E+02 F= -.10450000E+02 E0= -.10440000E+02  EK= ...
+_RE_MD = re.compile(
+    rf"^\s*(\d+)\s+T=\s*{_RE_NUM}.*?"
+    rf"\bF=\s*({_RE_NUM}).*?\bE0=\s*({_RE_NUM})"
+)
+
+# Scalar (ISPIN = 2) or 3-component vector (non-collinear) magnetic moment:
+_RE_MAG = re.compile(
+    rf"\bmag\s*=\s*({_RE_NUM})(?:\s+({_RE_NUM})\s+({_RE_NUM}))?"
+)
 
 
 def _float(s):
-    return float(s.replace("D", "e").replace("d", "e"))
+    val = float(s.replace("D", "e").replace("d", "e"))
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite float: {s!r}")
+    return val
+
+
+def _parse_mag(line):
+    mm = _RE_MAG.search(line)
+    if not mm:
+        return None
+    if mm.group(2) is not None and mm.group(3) is not None:
+        mx, my, mz = _float(mm.group(1)), _float(mm.group(2)), _float(mm.group(3))
+        return math.sqrt(mx * mx + my * my + mz * mz)
+    return _float(mm.group(1))
 
 
 def parse_oszicar(path):
-    """Parse an OSZICAR file.
+    """Parse an OSZICAR file (plain or ``.gz``).
 
     Returns a list of ionic step dicts, each containing:
-        number      int    VASP ionic step counter (1-based)
-        F           float  free energy (eV)
-        E0          float  energy sigma→0 (eV)
-        dE          float  energy change (eV)
-        mag         float or None
+        number      int            VASP ionic step counter (1-based)
+        F           float          free energy (eV)
+        E0          float          energy sigma→0 (eV)
+        dE          float or None  energy change (eV); None for MD lines
+        mag         float or None  scalar moment or |m| norm for non-collinear runs
 
-    Only completed ionic steps are returned; a trailing SCF cycle with no
-    ionic summary yet is ignored.
+    Supports both structural relaxation / static lines and ``IBRION = 0`` MD
+    lines.  Trailing incomplete SCF cycles with no ionic summary are ignored.
     """
     steps = []
 
@@ -58,54 +86,158 @@ def parse_oszicar(path):
 
             m = _RE_IONIC.match(line)
             if m:
-                step = {
-                    "number": int(m.group(1)),
-                    "F":  _float(m.group(2)),
-                    "E0": _float(m.group(3)),
-                    "dE": _float(m.group(4)),
-                    "mag": None,
-                }
-                mm = _RE_MAG.search(line)
-                if mm:
-                    step["mag"] = _float(mm.group(1))
+                try:
+                    step = {
+                        "number": int(m.group(1)),
+                        "F": _float(m.group(2)),
+                        "E0": _float(m.group(3)),
+                        "dE": _float(m.group(4)) if m.group(4) is not None else None,
+                        "mag": _parse_mag(line),
+                    }
+                except ValueError:
+                    continue
                 steps.append(step)
                 continue
+
+            md = _RE_MD.match(line)
+            if md:
+                try:
+                    step = {
+                        "number": int(md.group(1)),
+                        "F": _float(md.group(2)),
+                        "E0": _float(md.group(3)),
+                        "dE": None,
+                        "mag": _parse_mag(line),
+                    }
+                except ValueError:
+                    continue
+                steps.append(step)
 
     return steps
 
 
-# ── OUTCAR parsers ────────────────────────────────────────────────────────────
+# ── Selective dynamics helper ─────────────────────────────────────────────────
 
-_RE_IBRION = re.compile(r"IBRION\s*=\s*(-?\d+)")
-_RE_NSW    = re.compile(r"NSW\s*=\s*(\d+)")
-_RE_EDIFF  = re.compile(r"EDIFF\s*=\s*([-+]?\d*\.?\d+(?:[eEdD][+-]?\d+)?)")
-_RE_EDIFFG = re.compile(r"EDIFFG\s*=\s*([-+]?\d*\.?\d+(?:[eEdD][+-]?\d+)?)")
-_RE_NIONS  = re.compile(r"NIONS\s*=\s*(\d+)")
+def _read_selective_dynamics(directory):
+    """Read a per-atom Selective Dynamics mask ``[[bx, by, bz], ...]`` if present.
 
-
-def parse_outcar(path):
-    """Single pass over OUTCAR for both the job parameters and the per-step data.
-
-    Returns (info, steps) where info holds ibrion, nsw, ediff, ediffg, nions and
-    steps is a list of {max_force, pressure}, one per ionic step.  The header
-    fields appear near the top and the force blocks throughout, so reading both
-    together avoids traversing (and decompressing) the file twice.
+    Checks ``CONTCAR`` then ``POSCAR`` (and ``.gz`` variants) in *directory*.
+    Returns ``None`` when Selective Dynamics is not enabled or unreadable.
     """
-    info = {"ibrion": None, "nsw": None, "ediff": None,
-            "ediffg": None, "nions": None}
+    for name in ("CONTCAR", "POSCAR"):
+        p = _find_file(directory, name)
+        if not p:
+            continue
+        try:
+            with _open(p) as fh:
+                # Read the header lines (comment, scale, 3 lattice vectors,
+                # optional species line, counts, optional Selective dynamics,
+                # coordinate mode).
+                header = [fh.readline() for _ in range(10)]
+                if len(header) < 8 or not header[5].strip():
+                    continue
+                toks5 = header[5].split()
+                try:
+                    counts = [int(t) for t in toks5]
+                    idx = 6
+                except ValueError:
+                    toks6 = header[6].split()
+                    counts = [int(t) for t in toks6]
+                    idx = 7
+                natoms = sum(counts)
+                if natoms <= 0:
+                    continue
+                if not header[idx].strip().lower().startswith("s"):
+                    return None
+                coord_idx = idx + 1
+                if coord_idx >= len(header) or not header[coord_idx].strip():
+                    return None
+
+                coord_lines = [l for l in header[coord_idx + 1:] if l.strip()]
+                while len(coord_lines) < natoms:
+                    nxt = fh.readline()
+                    if not nxt:
+                        break
+                    if nxt.strip():
+                        coord_lines.append(nxt)
+
+                if len(coord_lines) < natoms:
+                    continue
+
+                mask = []
+                valid = True
+                for row in coord_lines[:natoms]:
+                    parts = row.split()
+                    if len(parts) < 6:
+                        valid = False
+                        break
+                    flags = []
+                    for tok in parts[3:6]:
+                        ch = tok.upper()[0]
+                        if ch == "T":
+                            flags.append(True)
+                        elif ch == "F":
+                            flags.append(False)
+                        else:
+                            valid = False
+                            break
+                    if not valid:
+                        break
+                    mask.append(flags)
+                if valid and len(mask) == natoms:
+                    return mask
+        except Exception:
+            continue
+    return None
+
+
+# ── OUTCAR parser ─────────────────────────────────────────────────────────────
+
+_RE_IBRION = re.compile(r"\bIBRION\s*=\s*(-?\d+)")
+_RE_NSW    = re.compile(r"\bNSW\s*=\s*(\d+)")
+_RE_EDIFF  = re.compile(rf"\bEDIFF\s*=\s*({_RE_NUM})")
+_RE_EDIFFG = re.compile(rf"\bEDIFFG\s*=\s*({_RE_NUM})")
+_RE_NIONS  = re.compile(r"\bNIONS\s*=\s*(\d+)")
+_RE_PRESSURE = re.compile(rf"external pressure\s*=\s*({_RE_NUM})\s*kB")
+_RE_SEP = re.compile(r"^-{10,}$")
+
+
+def parse_outcar(path, selective_dynamics=None):
+    """Single pass over OUTCAR for both the job parameters and per-step data.
+
+    Returns ``(info, steps)`` where ``info`` holds ``ibrion``, ``nsw``,
+    ``ediff``, ``ediffg``, ``nions``, ``reached_accuracy``, and
+    ``selective_dynamics_applied``, and ``steps`` is a list of
+    ``{"max_force": float | None, "pressure": float | None}``, one per
+    ``TOTAL-FORCE`` block.
+
+    If ``selective_dynamics`` (a list of ``[bx, by, bz]`` booleans per atom) is
+    provided and matches ``NIONS``, frozen force components are zeroed before
+    computing ``max_force``.  Corrupted or non-finite force rows (e.g.
+    ``********`` or ``NaN``) yield ``max_force = None`` for that step instead
+    of being silently ignored.
+    """
+    info = {
+        "ibrion": None,
+        "nsw": None,
+        "ediff": None,
+        "ediffg": None,
+        "nions": None,
+        "reached_accuracy": False,
+        "selective_dynamics_applied": False,
+    }
 
     re_force_hdr = re.compile(r"TOTAL-FORCE \(eV/Angst\)")
-    re_pressure = re.compile(
-        r"external pressure\s*=\s*([-+]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s*kB"
-    )
-    re_sep = re.compile(r"^-{10,}")
 
     header_done = False
     steps = []
     in_block = False
     skip_sep = False
     buf = []
+    bad_force_row = False
+    ion_idx = 0
     pending_p = None
+    corrupt_steps = 0
 
     with _open(path) as fh:
         for line in fh:
@@ -114,30 +246,65 @@ def parse_outcar(path):
                 in_block = True
                 skip_sep = True
                 buf = []
+                bad_force_row = False
+                ion_idx = 0
                 continue
 
             if in_block:
                 if skip_sep:
                     skip_sep = False
                     continue
-                if re_sep.match(line.strip()):
+                stripped = line.strip()
+                if _RE_SEP.match(stripped):
                     in_block = False
-                    steps.append({"max_force": max(buf) if buf else None,
-                                  "pressure": pending_p})
+                    if bad_force_row:
+                        corrupt_steps += 1
+                    steps.append({
+                        "max_force": None if bad_force_row else (max(buf) if buf else None),
+                        "pressure": pending_p,
+                    })
                     pending_p = None
                     continue
-                parts = line.split()
+
+                parts = stripped.split()
                 if len(parts) >= 6:
                     try:
-                        fx, fy, fz = float(parts[3]), float(parts[4]), float(parts[5])
+                        fx = _float(parts[3])
+                        fy = _float(parts[4])
+                        fz = _float(parts[5])
+                        if (
+                            selective_dynamics is not None
+                            and (info["nions"] is None or len(selective_dynamics) == info["nions"])
+                            and ion_idx < len(selective_dynamics)
+                        ):
+                            mx, my, mz = selective_dynamics[ion_idx]
+                            if not mx:
+                                fx = 0.0
+                            if not my:
+                                fy = 0.0
+                            if not mz:
+                                fz = 0.0
+                            if not (mx and my and mz):
+                                info["selective_dynamics_applied"] = True
                         buf.append((fx * fx + fy * fy + fz * fz) ** 0.5)
                     except ValueError:
-                        pass
+                        bad_force_row = True
+                    ion_idx += 1
+                elif stripped:
+                    bad_force_row = True
+                    ion_idx += 1
                 continue
 
-            m = re_pressure.search(line)
+            m = _RE_PRESSURE.search(line)
             if m:
-                pending_p = float(m.group(1))
+                try:
+                    pending_p = _float(m.group(1))
+                except ValueError:
+                    pass
+                continue
+
+            if "reached required accuracy" in line:
+                info["reached_accuracy"] = True
                 continue
 
             # ── INCAR echo, only until every field is found ───────────────
@@ -157,12 +324,18 @@ def parse_outcar(path):
             if info["ediff"] is None:
                 m = _RE_EDIFF.search(line)
                 if m:
-                    info["ediff"] = _float(m.group(1))
+                    try:
+                        info["ediff"] = _float(m.group(1))
+                    except ValueError:
+                        pass
 
             if info["ediffg"] is None:
                 m = _RE_EDIFFG.search(line)
                 if m:
-                    info["ediffg"] = _float(m.group(1))
+                    try:
+                        info["ediffg"] = _float(m.group(1))
+                    except ValueError:
+                        pass
 
             if info["nions"] is None:
                 m = _RE_NIONS.search(line)
@@ -172,6 +345,12 @@ def parse_outcar(path):
             if all(info[k] is not None
                    for k in ("ibrion", "nsw", "ediff", "ediffg", "nions")):
                 header_done = True
+
+    if corrupt_steps:
+        print(
+            f"Warning: {corrupt_steps} OUTCAR force block(s) contained "
+            "unparseable/non-finite entries and are reported as —."
+        )
 
     return info, steps
 
@@ -194,14 +373,15 @@ def _parse_incar(path):
 
 def _set_incar_tag(info, tag, val):
     try:
+        tok = val.split()[0]
         if tag == "IBRION":
-            info["ibrion"] = int(val)
+            info["ibrion"] = int(tok)
         elif tag == "NSW":
-            info["nsw"] = int(val)
+            info["nsw"] = int(tok)
         elif tag == "EDIFF":
-            info["ediff"] = _float(val.split()[0])
+            info["ediff"] = _float(tok)
         elif tag == "EDIFFG":
-            info["ediffg"] = _float(val.split()[0])
+            info["ediffg"] = _float(tok)
     except (ValueError, IndexError):
         pass
 
@@ -215,18 +395,30 @@ def _effective_ibrion(ibrion, nsw):
     return ibrion
 
 
-def _is_relaxation(ibrion, nsw):
-    return ibrion in (1, 2, 3) and nsw != 0
+def _is_relaxation(ibrion, nsw, n_steps=None):
+    """Return True if the calculation is a structural relaxation.
+
+    In VASP, omitting NSW defaults to NSW = 0 (static), so an unset NSW with
+    at most 1 ionic step is treated as static rather than a relaxation.
+    """
+    if ibrion not in (1, 2, 3):
+        return False
+    if nsw is not None:
+        return nsw > 0
+    return n_steps is not None and n_steps > 1
 
 
-def _calc_type(ibrion, nsw):
+def _calc_type(ibrion, nsw, n_steps=None):
     ibrion = _effective_ibrion(ibrion, nsw)
     if ibrion is None:
         return "Unknown (IBRION/NSW not found)"
     if nsw == 0 or ibrion == -1:
         kind = "Static"
     elif ibrion in (1, 2, 3):
-        kind = "Relaxation"
+        if nsw is None and (n_steps is None or n_steps <= 1):
+            kind = "Static"
+        else:
+            kind = "Relaxation"
     elif ibrion == 0:
         kind = "Molecular dynamics"
     elif ibrion in (5, 6, 7, 8):
@@ -235,6 +427,8 @@ def _calc_type(ibrion, nsw):
         kind = "Ionic run"
     if nsw:
         return f"{kind} (IBRION = {ibrion}, NSW = {nsw})"
+    if nsw == 0:
+        return f"{kind} (IBRION = {ibrion}, NSW = 0)"
     return f"{kind} (IBRION = {ibrion})"
 
 
@@ -245,43 +439,85 @@ def print_summary(steps, outcar_info, force_steps=None):
     ibrion = outcar_info.get("ibrion")
     nsw    = outcar_info.get("nsw")
     ediffg = outcar_info.get("ediffg")
+    reached = bool(outcar_info.get("reached_accuracy"))
+    sd_applied = bool(outcar_info.get("selective_dynamics_applied"))
 
     # EDIFFG sets the criterion: negative is a force threshold in eV/Å,
-    # positive is an energy threshold in eV.
+    # positive is an energy threshold in eV, and 0 disables early stopping.
     fthresh = abs(ediffg) if ediffg is not None and ediffg < 0 else None
     ethresh = ediffg if ediffg is not None and ediffg > 0 else None
+    ediffg_zero = ediffg is not None and ediffg == 0
+
+    n_done = len(ionic)
+    last_f = (
+        force_steps[n_done - 1]
+        if (force_steps is not None and n_done > 0 and len(force_steps) >= n_done)
+        else None
+    )
 
     print("Convergence")
     print("═" * 11)
     print()
-    print(f"  Calculation type:   {_calc_type(ibrion, nsw)}")
+    print(f"  Calculation type:   {_calc_type(ibrion, nsw, n_steps=n_done)}")
 
-    n_done = len(ionic)
     if nsw:
         print(f"  Ionic steps:        {n_done} / {nsw}")
     else:
         print(f"  Ionic steps:        {n_done}")
 
+    if sd_applied:
+        print("  Selective dynamics: active (frozen force components excluded)")
+
     if ionic:
         last = ionic[-1]
         eff_ibrion = _effective_ibrion(ibrion, nsw)
         # EDIFFG only means something for a relaxation
-        not_relaxing = eff_ibrion is not None and not _is_relaxation(eff_ibrion, nsw)
+        not_relaxing = (
+            eff_ibrion is not None and not _is_relaxation(eff_ibrion, nsw, n_steps=n_done)
+        )
 
         if not_relaxing:
             mark = "— (not a relaxation)"
+        elif ediffg_zero:
+            if nsw and n_done >= nsw:
+                mark = "✓ Complete (EDIFFG = 0)"
+            elif nsw:
+                mark = "Running / incomplete (EDIFFG = 0)"
+            else:
+                mark = "— (EDIFFG = 0; no stopping threshold)"
         elif fthresh is not None:
-            fok = (force_steps and force_steps[-1]["max_force"] is not None
-                   and force_steps[-1]["max_force"] < fthresh)
-            mark = "✓ Converged" if fok else "✗ Not converged"
+            if reached:
+                mark = "✓ Converged"
+            elif force_steps is None:
+                mark = "— (OUTCAR missing; cannot verify force threshold)"
+            elif last_f is None or last_f["max_force"] is None:
+                mark = "— (final step force unavailable)"
+            elif last_f["max_force"] < fthresh:
+                mark = "✓ Converged"
+            else:
+                mark = "✗ Not converged"
         elif ethresh is not None:
-            eok = last["dE"] is not None and abs(last["dE"]) < ethresh
-            mark = "✓ Converged" if eok else "✗ Not converged"
+            if reached:
+                mark = "✓ Converged"
+            elif last["dE"] is None:
+                mark = "— (final ΔE unavailable)"
+            elif abs(last["dE"]) < ethresh:
+                mark = "✓ Converged"
+            else:
+                mark = "✗ Not converged"
+        elif reached:
+            mark = "✓ Converged"
         elif nsw and n_done < nsw:
             mark = "Running / incomplete"
         else:
             mark = "—"
         print(f"  Status:             {mark}")
+
+        if force_steps is not None and len(force_steps) != n_done:
+            print(
+                f"  Note:               OUTCAR has {len(force_steps)} force block(s) "
+                f"vs {n_done} OSZICAR step(s)."
+            )
 
         # ── Per-step table ────────────────────────────────────────────────
         # Step/E0/ΔE come from OSZICAR; Max |F| and P need OUTCAR and show
@@ -319,25 +555,31 @@ def print_summary(steps, outcar_info, force_steps=None):
         # ── Criterion footer ──────────────────────────────────────────────
         if not_relaxing:
             pass                     # no convergence criterion to report
+        elif ediffg_zero:
+            print()
+            print("  EDIFFG           =  0  →  no early stopping criterion (runs all NSW steps)")
         elif fthresh is not None:
             print()
             print(f"  EDIFFG           =  {ediffg:g}  →  force criterion")
             print(f"  Force threshold  =  {fthresh:.4f} eV/Å")
-            if force_steps and len(force_steps) >= len(ionic):
-                last_f = force_steps[len(ionic) - 1]
-                if last_f["max_force"] is not None:
-                    tick = "✓" if last_f["max_force"] < fthresh else "✗"
-                    print(f"  Final Max |F|    =  {last_f['max_force']:.4f} eV/Å    {tick}")
+            if last_f and last_f["max_force"] is not None:
+                tick = "✓" if (reached or last_f["max_force"] < fthresh) else "✗"
+                print(f"  Final Max |F|    =  {last_f['max_force']:.4f} eV/Å    {tick}")
+            elif reached:
+                print("  OUTCAR status    =  reached required accuracy    ✓")
         elif ethresh is not None:
             print()
             print(f"  EDIFFG           =  {ediffg:g}  →  energy criterion")
             print(f"  Energy threshold =  {ethresh:.2e} eV")
             if last["dE"] is not None:
-                tick = "✓" if abs(last["dE"]) < ethresh else "✗"
+                tick = "✓" if (reached or abs(last["dE"]) < ethresh) else "✗"
                 print(f"  Final ΔE         =  {last['dE']:.2e} eV       {tick}")
         else:
             print()
-            print("  EDIFFG not found in INCAR or OUTCAR — no convergence criterion.")
+            if reached:
+                print("  OUTCAR status    =  reached required accuracy    ✓")
+            else:
+                print("  EDIFFG not found in INCAR or OUTCAR — no convergence criterion.")
 
     print()
 
@@ -388,13 +630,22 @@ def run_converge(path=".", save_data=False):
         print("No data found in OSZICAR.")
         sys.exit(1)
 
-    outcar_info = {"ibrion": None, "nsw": None, "ediff": None,
-                   "ediffg": None, "nions": None}
+    outcar_info = {
+        "ibrion": None,
+        "nsw": None,
+        "ediff": None,
+        "ediffg": None,
+        "nions": None,
+        "reached_accuracy": False,
+        "selective_dynamics_applied": False,
+    }
+
+    sd_mask = _read_selective_dynamics(directory)
 
     force_steps = None
     if outcar_path:
         try:
-            outcar_info, force_steps = parse_outcar(outcar_path)
+            outcar_info, force_steps = parse_outcar(outcar_path, selective_dynamics=sd_mask)
         except Exception as e:
             print(f"Warning: could not read OUTCAR: {e}")
 
