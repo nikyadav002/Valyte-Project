@@ -27,7 +27,7 @@ def _collect_series(dos, pdos, items_to_plot, x_mask, is_spin_polarized):
     zeros = np.zeros_like(dos.energies)
     series = []
     for el, orb in items_to_plot:
-        if el not in pdos:
+        if not pdos.get(el):
             continue
         if orb == "total":
             y_up, y_down = zeros.copy(), zeros.copy()
@@ -70,21 +70,35 @@ def _panel_styles(panels, group_by, x_mask, palette, colors, minor_color=None,
 
     Returns {(panel_index, series_index): style}. The entity is the orbital in
     element panels and the element in orbital panels, so it keeps one colour
-    in every panel it appears in.
+    in every panel it appears in, while per-series custom overrides such as
+    ``Fe(d)=red`` still match in both modes.
     """
     flat, where, el_rank = [], [], {}
     for idx, (panel_label, series) in enumerate(panels):
-        for j, (s_label, y_up, y_down) in enumerate(series):
-            if group_by == "orbital":
-                el, orb, key = s_label, None, s_label
-            elif "(" in s_label and s_label.endswith(")"):
-                el, orb = s_label[:s_label.index("(")], s_label[s_label.index("(") + 1:-1]
-                key = orb
+        for j, entry in enumerate(series):
+            if len(entry) == 5:
+                s_label, el, orb_raw, y_up, y_down = entry
+                orb = None if orb_raw == "total" else orb_raw
             else:
-                el, orb, key = s_label, None, "total"
+                s_label, y_up, y_down = entry
+                if group_by == "orbital":
+                    el, orb = s_label, panel_label
+                elif "(" in s_label and s_label.endswith(")"):
+                    el = s_label[:s_label.index("(")]
+                    orb = s_label[s_label.index("(") + 1:-1]
+                else:
+                    el, orb = s_label, None
+
+            if group_by == "orbital":
+                key = el
+                match_label = f"{el}({orb})" if orb else el
+            else:
+                key = orb if orb else "total"
+                match_label = s_label
+
             el_rank.setdefault(el, len(el_rank))
             peak, weight = series_stats(None, y_up, y_down, x_mask)
-            flat.append({"label": s_label, "el": el, "orb": orb, "key": key,
+            flat.append({"label": match_label, "el": el, "orb": orb, "key": key,
                          "peak": peak, "weight": weight})
             where.append((idx, j))
 
@@ -101,14 +115,38 @@ def _panel_styles(panels, group_by, x_mask, palette, colors, minor_color=None,
     return {where[i]: st for i, st in zip(order, styles)}
 
 
+def _format_tick(x):
+    """Format an energy tick label cleanly without IEEE-754 artifacts."""
+    if abs(x) < 1e-12:
+        return "0"
+    if abs(x - round(x)) < 1e-9:
+        return str(int(round(x)))
+    return f"{round(float(x), 10):g}"
+
+
+def _validate_plot_args(xlim, ylim, scale_factor):
+    if not np.isfinite(scale_factor) or scale_factor <= 0:
+        raise ValueError(f"scale_factor must be > 0, got {scale_factor}")
+    if len(xlim) != 2 or not all(np.isfinite(xlim)) or xlim[0] >= xlim[1]:
+        raise ValueError(f"xlim must satisfy min < max, got {xlim}")
+    if ylim is not None and (
+        len(ylim) != 2 or not all(np.isfinite(ylim)) or ylim[0] >= ylim[1]
+    ):
+        raise ValueError(f"ylim must satisfy min < max, got {ylim}")
+
+
 def gradient_fill(x, y, ax=None, color=None, xlim=None, fill=True, **kwargs):
     """Fill area under a curve with a vertical gradient.
 
-    With ``fill=False`` only the curve is drawn.
+    With ``fill=False`` only the curve is drawn. When ``xlim`` is provided,
+    the gradient scales to the visible peak inside ``xlim`` so distant
+    semicore spikes outside the plotted window do not wash out the fill.
     """
     if ax is None:
         ax = plt.gca()
 
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
     if len(x) == 0 or len(y) == 0:
         return None
 
@@ -121,31 +159,38 @@ def gradient_fill(x, y, ax=None, color=None, xlim=None, fill=True, **kwargs):
     alpha = line.get_alpha() or 1.0
     zorder = line.get_zorder()
 
+    if xlim is not None:
+        mask = (x >= xlim[0]) & (x <= xlim[1])
+        vis_y = y[mask] if np.any(mask) else y
+        xmin, xmax = float(xlim[0]), float(xlim[1])
+    else:
+        vis_y = y
+        xmin, xmax = float(x.min()), float(x.max())
+
+    is_negative = bool(np.min(vis_y) < 0 and np.max(vis_y) <= 0) or (float(np.mean(vis_y)) < 0)
+
     z = np.empty((100, 1, 4))
     rgb = mcolors.to_rgb(fill_color)
     z[:, :, :3] = rgb
 
     min_alpha = 0.05
     max_alpha = 0.95
-    gradient_vector = np.linspace(min_alpha, max_alpha, 100)
-    gradient_vector *= alpha
+    gradient_vector = np.linspace(min_alpha, max_alpha, 100) * alpha
 
-    if np.mean(y) < 0:
+    if is_negative:
         gradient_vector = gradient_vector[::-1]
 
     z[:, :, -1] = gradient_vector[:, None]
 
-    xmin, xmax = x.min(), x.max()
-
-    local_ymax = max(y.max(), abs(y.min()))
+    local_ymax = max(float(vis_y.max()), abs(float(vis_y.min())))
     if local_ymax == 0:
         local_ymax = 1.0
 
-    if np.mean(y) < 0:
+    if is_negative:
         extent_ymin = -local_ymax
-        extent_ymax = 0
+        extent_ymax = 0.0
     else:
-        extent_ymin = 0
+        extent_ymin = 0.0
         extent_ymax = local_ymax
 
     im = ax.imshow(
@@ -159,7 +204,9 @@ def gradient_fill(x, y, ax=None, color=None, xlim=None, fill=True, **kwargs):
     xy = np.column_stack([x, y])
     verts = np.vstack([[x[0], 0], xy, [x[-1], 0], [x[0], 0]])
 
-    clip = Polygon(verts, lw=0, facecolor="none", closed=True)
+    clip = Polygon(
+        verts, lw=0, facecolor="none", edgecolor="none", closed=True, path_effects=[]
+    )
     ax.add_patch(clip)
     im.set_clip_path(clip)
 
@@ -190,19 +237,28 @@ class ValyteDos:
         return self.densities.get(Spin.down, np.zeros_like(self.energies))
 
 
+def _resolve_dos_vasprun(path):
+    """Resolve a directory or file path to vasprun.xml (or vasprun.xml.gz)."""
+    if os.path.isdir(path):
+        for name in ("vasprun.xml", "vasprun.xml.gz"):
+            candidate = os.path.join(path, name)
+            if os.path.isfile(candidate):
+                return candidate
+        raise FileNotFoundError(f"{os.path.join(path, 'vasprun.xml')} not found")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} not found")
+    return path
+
+
 def load_dos(vasprun, elements=None, efermi=None, vr=None, **_):
-    """Load total and projected DOS from a vasprun.xml file.
+    """Load total and projected DOS from a vasprun.xml (or vasprun.xml.gz) file.
 
     The energy zero is the VBM for a gapped system and the Fermi level for a
     metal.  Pass `efermi` to force a reference, which `combined` uses so that
     its band and DOS panels share one zero.
     """
     if vr is None:
-        if os.path.isdir(vasprun):
-            vasprun = os.path.join(vasprun, "vasprun.xml")
-
-        if not os.path.exists(vasprun):
-            raise FileNotFoundError(f"{vasprun} not found")
+        vasprun = _resolve_dos_vasprun(vasprun)
 
         vr = Vasprun(
             vasprun,
@@ -218,11 +274,20 @@ def load_dos(vasprun, elements=None, efermi=None, vr=None, **_):
         resolved = False
 
         try:
-            bs = vr.get_band_structure()
+            try:
+                bs = vr.get_band_structure(efermi="smart", ignore_kpoints_opt=True)
+            except TypeError:
+                bs = vr.get_band_structure(efermi="smart")
             if bs.is_metal():
                 resolved = True          # metal: the Fermi level is the zero
             else:
-                efermi = bs.get_vbm()["energy"]
+                cbm = bs.get_cbm()
+                if cbm.get("energy") == bs.efermi:
+                    # Guard against exact efermi == VBM
+                    _, _, vbm_eig, _ = vr.eigenvalue_band_properties
+                    efermi = float(vbm_eig)
+                else:
+                    efermi = bs.get_vbm()["energy"]
                 resolved = True
         except Exception:
             try:
@@ -295,10 +360,13 @@ def _save_dos_dat(dos, pdos, items_to_plot, filepath):
         col_labels.append("Total_dn")
 
     for el, orb in items_to_plot:
-        if el not in pdos:
+        if not pdos.get(el):
             continue
         if orb == "total":
-            y_up = sum(o.get(Spin.up, np.zeros_like(energies)) for o in pdos[el].values())
+            y_up = sum(
+                (o.get(Spin.up, np.zeros_like(energies)) for o in pdos[el].values()),
+                np.zeros_like(energies),
+            )
             label = el
         else:
             if orb not in pdos[el]:
@@ -311,7 +379,10 @@ def _save_dos_dat(dos, pdos, items_to_plot, filepath):
 
         if is_spin_polarized:
             if orb == "total":
-                y_dn = sum(o.get(Spin.down, np.zeros_like(energies)) for o in pdos[el].values())
+                y_dn = sum(
+                    (o.get(Spin.down, np.zeros_like(energies)) for o in pdos[el].values()),
+                    np.zeros_like(energies),
+                )
             else:
                 y_dn = pdos[el][orb].get(Spin.down, np.zeros_like(energies))
             cols.append(y_dn)
@@ -352,6 +423,8 @@ def plot_dos(
     (e.g. {"Fe(d)": "red"}) and always takes precedence.
     """
 
+    _validate_plot_args(xlim, ylim, scale_factor)
+
     _fsbase = fontsize if fontsize is not None else 12
     _fscale = font_scale(fontsize, 12)
     st = apply_style(font=font, bold=bold, fontsize=_fsbase, style=style)
@@ -387,7 +460,7 @@ def plot_dos(
                            default_colors=default_colors)
 
     max_visible_y = max((s["y_up"][x_mask].max(initial=0.0) for s in series), default=0.0)
-    min_visible_y = 0
+    min_visible_y = 0.0
     if is_spin_polarized:
         min_visible_y = min((s["y_down"][x_mask].min(initial=0.0) for s in series), default=0.0)
 
@@ -399,10 +472,10 @@ def plot_dos(
     for i in order:
         s, sty = series[i], styles[i]
         line = gradient_fill(dos.energies, s["y_up"], ax=ax, color=sty["color"],
-                             alpha=0.9, ls=sty["ls"], fill=st.fill)
+                             xlim=xlim, alpha=0.9, ls=sty["ls"], fill=st.fill)
         if is_spin_polarized:
             gradient_fill(dos.energies, s["y_down"], ax=ax, color=sty["color"],
-                          alpha=0.9, ls=sty["ls"], fill=st.fill)
+                          xlim=xlim, alpha=0.9, ls=sty["ls"], fill=st.fill)
         if sty["legend"] and line is not None:
             legend_items.append((sty["rank"], line, s["label"]))
 
@@ -419,21 +492,22 @@ def plot_dos(
         if st.fill:
             # No path effects on the fill's translucent outline: a style's halo
             # (xkcd) would otherwise paint over the solid total line.
-            gradient_fill(dos.energies, y_total_up, ax=ax, color=st.total_color, alpha=0.15,
-                          path_effects=[])
+            gradient_fill(dos.energies, y_total_up, ax=ax, color=st.total_color,
+                          xlim=xlim, alpha=0.15, path_effects=[])
+
+        visible_total_up = y_total_up[x_mask]
+        if len(visible_total_up) > 0:
+            max_visible_y = max(max_visible_y, float(np.max(visible_total_up)))
 
         if is_spin_polarized:
             ax.plot(dos.energies, y_total_down, color=st.total_color, lw=1.2, gid="dos-y")
             if st.fill:
-                gradient_fill(dos.energies, y_total_down, ax=ax, color=st.total_color, alpha=0.15,
-                              path_effects=[])
+                gradient_fill(dos.energies, y_total_down, ax=ax, color=st.total_color,
+                              xlim=xlim, alpha=0.15, path_effects=[])
 
-            visible_total_up = y_total_up[x_mask]
             visible_total_down = y_total_down[x_mask]
-            if len(visible_total_up) > 0:
-                max_visible_y = max(max_visible_y, np.max(visible_total_up))
             if len(visible_total_down) > 0:
-                min_visible_y = min(min_visible_y, np.min(visible_total_down))
+                min_visible_y = min(min_visible_y, float(np.min(visible_total_down)))
 
     if not ylim:
         if max_visible_y > 0 or min_visible_y < 0:
@@ -449,7 +523,7 @@ def plot_dos(
 
     xticks = energy_ticks(xlim[0], xlim[1])
     ax.set_xticks(xticks)
-    tick_labels = [f"{int(x)}" if x == int(x) else f"{x}" for x in xticks]
+    tick_labels = [_format_tick(x) for x in xticks]
     ax.set_xticklabels(tick_labels, fontweight=_weight)
     ax.tick_params(axis="x", direction="in", which="both", bottom=True, top=False)
     ax.tick_params(axis="y", which="both", left=False, right=False)
@@ -516,6 +590,8 @@ def plot_dos_panels(
         with ``group_by="orbital"`` each element does.
     """
 
+    _validate_plot_args(xlim, ylim, scale_factor)
+
     _fsbase = fontsize if fontsize is not None else 11
     _fscale = font_scale(fontsize, 11)
     st = apply_style(font=font, bold=bold, fontsize=_fsbase, style=style)
@@ -529,43 +605,58 @@ def plot_dos_panels(
         warn_missing_selection(pdos, plotting_config)
 
     # ------------------------------------------------------------------
-    # Build panel groups: list of (panel_label, [(series_label, y_up, y_down), ...])
+    # Build panel groups:
+    #   list of (panel_label, [(s_label, el, orb, y_up, y_down), ...])
     # ------------------------------------------------------------------
     panels = []
+    orb_order = {"s": 0, "p": 1, "d": 2, "f": 3}
 
     if group_by == "orbital":
-        # Collect all orbital channels across all elements
-        all_orbitals = []
-        for el, el_pdos in pdos.items():
-            for orb in el_pdos:
-                if orb not in all_orbitals:
-                    all_orbitals.append(orb)
+        from collections import OrderedDict
+        orb_groups = OrderedDict()
 
-        # Sort by angular momentum
-        orb_order = {"s": 0, "p": 1, "d": 2, "f": 3}
-        all_orbitals.sort(key=lambda o: orb_order.get(o, 99))
-
-        for orb in all_orbitals:
-            series = []
+        if plotting_config:
+            # Respect user -e selection; expand (el, "total") to all orbitals of el.
+            seen_pairs = set()
+            for el, orb in plotting_config:
+                if not pdos.get(el):
+                    continue
+                if orb == "total":
+                    target_orbs = sorted(pdos[el].keys(), key=lambda o: orb_order.get(o, 99))
+                elif orb in pdos[el]:
+                    target_orbs = [orb]
+                else:
+                    continue
+                for o in target_orbs:
+                    if (el, o) not in seen_pairs:
+                        seen_pairs.add((el, o))
+                        orb_groups.setdefault(o, []).append(el)
+        else:
             for el, el_pdos in pdos.items():
+                for o in el_pdos:
+                    orb_groups.setdefault(o, []).append(el)
+
+        for orb in sorted(orb_groups.keys(), key=lambda o: orb_order.get(o, 99)):
+            series = []
+            for el in orb_groups[orb]:
+                el_pdos = pdos.get(el) or {}
                 if orb not in el_pdos:
                     continue
                 y_up = el_pdos[orb].get(Spin.up, np.zeros_like(dos.energies))
                 y_down = el_pdos[orb].get(Spin.down, np.zeros_like(dos.energies))
-                series.append((el, y_up, -y_down))
+                series.append((el, el, orb, y_up, -y_down))
             if series:
                 panels.append((orb, series))
     else:
         # Default: one panel per element
         if plotting_config:
-            # Group plotting_config entries by element
             from collections import OrderedDict
             el_groups = OrderedDict()
             for el, orb in plotting_config:
                 el_groups.setdefault(el, []).append(orb)
 
             for el, orbs in el_groups.items():
-                if el not in pdos:
+                if not pdos.get(el):
                     continue
                 series = []
                 for orb in orbs:
@@ -575,22 +666,24 @@ def plot_dos_panels(
                         for o_data in pdos[el].values():
                             y_up += o_data.get(Spin.up, np.zeros_like(dos.energies))
                             y_down += o_data.get(Spin.down, np.zeros_like(dos.energies))
-                        series.append((el, y_up, -y_down))
+                        series.append((el, el, "total", y_up, -y_down))
                     else:
                         if orb not in pdos[el]:
                             continue
                         y_up = pdos[el][orb].get(Spin.up, np.zeros_like(dos.energies))
                         y_down = pdos[el][orb].get(Spin.down, np.zeros_like(dos.energies))
-                        series.append((f"{el}({orb})", y_up, -y_down))
+                        series.append((f"{el}({orb})", el, orb, y_up, -y_down))
                 if series:
                     panels.append((el, series))
         else:
             for el, el_pdos in pdos.items():
+                if not el_pdos:
+                    continue
                 series = []
-                for orb in el_pdos:
+                for orb in sorted(el_pdos.keys(), key=lambda o: orb_order.get(o, 99)):
                     y_up = el_pdos[orb].get(Spin.up, np.zeros_like(dos.energies))
                     y_down = el_pdos[orb].get(Spin.down, np.zeros_like(dos.energies))
-                    series.append((f"{el}({orb})", y_up, -y_down))
+                    series.append((f"{el}({orb})", el, orb, y_up, -y_down))
                 if series:
                     panels.append((el, series))
 
@@ -599,10 +692,15 @@ def plot_dos_panels(
         print("Warning: no data to plot in panel mode.")
         return
 
-    # Compute figure size if not given
+    # Compute figure size; allow partial override (width, None) or (None, height)
+    default_w = 5.0
+    default_h = 2.4 * n_panels + 0.6
     if figsize is None:
-        panel_h = 2.4
-        figsize = (5, panel_h * n_panels + 0.6)
+        figsize = (default_w, default_h)
+    else:
+        fw = default_w if figsize[0] is None else figsize[0]
+        fh = default_h if figsize[1] is None else figsize[1]
+        figsize = (fw, fh)
 
     fig, axes = plt.subplots(
         n_panels, 1,
@@ -645,13 +743,13 @@ def plot_dos_panels(
             if is_spin_polarized:
                 ax.plot(dos.energies, y_total_down, color=st.backdrop_line, lw=1.0, zorder=0)
 
-        panel_max_y = 0
-        panel_min_y = 0
+        panel_max_y = 0.0
+        panel_min_y = 0.0
 
         legend_lines = []
         legend_labels = []
 
-        for j, (s_label, y_up, y_down) in enumerate(series):
+        for j, (s_label, _el, _orb, y_up, y_down) in enumerate(series):
             sty = styles[(idx, j)]
             c = sty["color"]
 
@@ -659,13 +757,15 @@ def plot_dos_panels(
             vis_dn = y_down[x_mask]
 
             if len(vis_up) > 0:
-                panel_max_y = max(panel_max_y, np.max(vis_up))
+                panel_max_y = max(panel_max_y, float(np.max(vis_up)))
             if is_spin_polarized and len(vis_dn) > 0:
-                panel_min_y = min(panel_min_y, np.min(vis_dn))
+                panel_min_y = min(panel_min_y, float(np.min(vis_dn)))
 
-            l = gradient_fill(dos.energies, y_up, ax=ax, color=c, alpha=0.85, ls=sty["ls"], fill=st.fill)
+            l = gradient_fill(dos.energies, y_up, ax=ax, color=c, xlim=xlim,
+                              alpha=0.85, ls=sty["ls"], fill=st.fill)
             if is_spin_polarized:
-                gradient_fill(dos.energies, y_down, ax=ax, color=c, alpha=0.85, ls=sty["ls"], fill=st.fill)
+                gradient_fill(dos.energies, y_down, ax=ax, color=c, xlim=xlim,
+                              alpha=0.85, ls=sty["ls"], fill=st.fill)
 
             if l is not None and sty["legend"]:
                 legend_lines.append(l)
@@ -679,9 +779,9 @@ def plot_dos_panels(
                 vis_total_up = y_total_up[x_mask]
                 vis_total_dn = y_total_down[x_mask]
                 if len(vis_total_up) > 0:
-                    panel_max_y = max(panel_max_y, np.max(vis_total_up))
+                    panel_max_y = max(panel_max_y, float(np.max(vis_total_up)))
                 if is_spin_polarized and len(vis_total_dn) > 0:
-                    panel_min_y = min(panel_min_y, np.min(vis_total_dn))
+                    panel_min_y = min(panel_min_y, float(np.min(vis_total_dn)))
 
             upper = (panel_max_y * 1.15) / scale_factor if panel_max_y > 0 else 1
             lower = (panel_min_y * 1.15) / scale_factor if is_spin_polarized else 0
@@ -702,8 +802,12 @@ def plot_dos_panels(
             ),
         )
 
-        # Per-panel legend for orbital breakdown
-        if len(legend_lines) > 1:
+        # Per-panel legend when multiple series appear, or when a single series
+        # label adds information beyond the panel title (e.g. Fe(d) in Fe panel
+        # or Fe in d panel).
+        if len(legend_lines) > 1 or (
+            len(legend_lines) == 1 and legend_labels[0] != panel_label
+        ):
             leg = ax.legend(
                 legend_lines, legend_labels,
                 frameon=False, fontsize=10 * _fscale,
@@ -732,7 +836,7 @@ def plot_dos_panels(
     bottom_ax = axes[-1]
     xticks = energy_ticks(xlim[0], xlim[1])
     bottom_ax.set_xticks(xticks)
-    tick_labels = [f"{int(x)}" if x == int(x) else f"{x}" for x in xticks]
+    tick_labels = [_format_tick(x) for x in xticks]
     bottom_ax.set_xticklabels(tick_labels, fontweight=_weight)
     bottom_ax.set_xlabel("Energy (eV)", fontsize=14 * _fscale, weight=_weight, labelpad=6)
 
@@ -743,20 +847,16 @@ def plot_dos_panels(
         fontsize=14 * _fscale, fontweight=_weight,
     )
 
-    fig.subplots_adjust(left=0.10, right=0.97, top=0.97, bottom=0.08)
+    bottom_margin = min(0.20, max(0.08, 0.55 / figsize[1]))
+    fig.subplots_adjust(left=0.10, right=0.97, top=0.97, bottom=bottom_margin)
     finish_figure(fig, dpi)
-    fig.savefig(out, dpi=dpi)
+    fig.savefig(out, dpi=dpi, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
 
     if save_data:
-        items_to_plot = []
-        for _, series in panels:
-            for s_label, _, _ in series:
-                # reconstruct (el, orb) from label
-                if "(" in s_label and s_label.endswith(")"):
-                    el_part = s_label[:s_label.index("(")]
-                    orb_part = s_label[s_label.index("(") + 1:-1]
-                    items_to_plot.append((el_part, orb_part))
-                else:
-                    items_to_plot.append((s_label, "total"))
+        items_to_plot = [
+            (el, orb)
+            for _, series in panels
+            for (_, el, orb, _, _) in series
+        ]
         _save_dos_dat(dos, pdos, items_to_plot, os.path.splitext(out)[0] + ".dat")

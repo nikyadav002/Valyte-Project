@@ -654,13 +654,18 @@ def main(argv=None):
             if panels:
                 default_out = "valyte_dos_panels.png"
                 out_file = args.output if args.output != "valyte_dos.png" else default_out
+                panel_figsize = (
+                    (width if width_set else None, height if height_set else None)
+                    if (width_set or height_set)
+                    else None
+                )
                 plot_dos_panels(
                     dos_data,
                     pdos_data,
                     out=_apply_format(out_file, fmt),
                     xlim=xlim,
                     ylim=ylim,
-                    figsize=(width, height) if (width_set or height_set) else None,
+                    figsize=panel_figsize,
                     font=font,
                     show_fermi=fermi,
                     show_total=not pdos_only,
