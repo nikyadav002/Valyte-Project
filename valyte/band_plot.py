@@ -594,11 +594,11 @@ def plot_spin_texture_band_structure(
 
         for ib in range(bs.nb_bands):
             e = np.array(get_energy(branch_i, ib))
-            st = spin_texture[kpt_start:kpt_end, ib]
+            spin_vals = spin_texture[kpt_start:kpt_end, ib]
 
             pts = np.array([d, e]).T.reshape(-1, 1, 2)
             segs = np.concatenate([pts[:-1], pts[1:]], axis=1)
-            seg_values = (st[:-1] + st[1:]) / 2.0
+            seg_values = (spin_vals[:-1] + spin_vals[1:]) / 2.0
 
             lc = LineCollection(segs, cmap=cmap, norm=norm, linewidths=lw, alpha=0.9)
             lc.set_array(seg_values)
