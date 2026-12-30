@@ -854,17 +854,21 @@ def main(argv=None):
             sys.exit(1)
 
     elif args.command == "ipr":
-        details = _opt(args.details, cfg, "ipr", "details", False)
+        details_opt = args.details if args.details is not None else cfg.get("ipr", "details", None)
         try:
             if args.bands:
                 run_ipr(
                     procar_file=args.input,
                     band_text=" ".join(args.bands),
                     output=args.output,
-                    show_details=details,
+                    show_details=bool(details_opt) if details_opt is not None else False,
                 )
             else:
-                run_ipr_interactive(procar_file=args.input, output=args.output)
+                run_ipr_interactive(
+                    procar_file=args.input,
+                    output=args.output,
+                    show_details=details_opt,
+                )
         except Exception as e:
             print(f"Error: {e}")
             sys.exit(1)

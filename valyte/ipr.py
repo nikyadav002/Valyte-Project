@@ -1,31 +1,82 @@
 """Inverse participation ratio (IPR) from VASP PROCAR."""
 
+import math
 import os
 import re
 import numpy as np
 
 
-def read_procar_header(filename="PROCAR"):
-    """Read just the PROCAR header: (nkpts, nbands, natoms, nspin).
+_RE_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?"
+_RE_WEIGHT = re.compile(rf"weight\s*=\s*({_RE_NUM})")
+_RE_ENERGY = re.compile(rf"energy\s*({_RE_NUM})")
 
-    Stops as soon as the counts are known, so it is cheap on a multi-GB file.
+
+def _resolve_procar(filename="PROCAR"):
+    """Resolve a PROCAR file path or directory (supporting PROCAR.gz)."""
+    if os.path.isdir(filename):
+        for name in ("PROCAR", "PROCAR.gz"):
+            candidate = os.path.join(filename, name)
+            if os.path.isfile(candidate):
+                return candidate
+        raise FileNotFoundError(f"{os.path.join(filename, 'PROCAR')} not found")
+    if os.path.exists(filename):
+        return filename
+    if filename == "PROCAR" and os.path.isfile("PROCAR.gz"):
+        return "PROCAR.gz"
+    raise FileNotFoundError(f"{filename} not found")
+
+
+def _open_procar(filename):
+    if filename.endswith(".gz"):
+        import gzip
+        return gzip.open(filename, "rt", errors="replace")
+    return open(filename, "r", errors="replace")
+
+
+def _parse_float(token):
+    val = float(token.replace("D", "e").replace("d", "e"))
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite float: {token!r}")
+    return val
+
+
+def _parse_header_counts(line):
+    nums = [int(x) for x in re.findall(r"\d+", line)]
+    if len(nums) < 3 or any(n <= 0 for n in nums[:3]):
+        raise ValueError(
+            "PROCAR header does not contain positive k-points, bands, and ions"
+        )
+    return nums[0], nums[1], nums[2]
+
+
+def _read_procar_first_header(filename="PROCAR"):
+    """Read only the first PROCAR header line: (nkpts, nbands, natoms).
+
+    Stops immediately once the first header line is found (O(1) on multi-GB files).
+    """
+    resolved = _resolve_procar(filename)
+    with _open_procar(resolved) as fh:
+        for line in fh:
+            if "k-points" in line and "bands" in line:
+                return _parse_header_counts(line)
+    raise ValueError("Could not find PROCAR header with k-points/bands/ions")
+
+
+def read_procar_header(filename="PROCAR"):
+    """Read the PROCAR header: (nkpts, nbands, natoms, nspin).
+
     `nspin` counts how many times the header repeats, which is 2 for ISPIN=2.
     """
-    if not os.path.exists(filename):
-        raise FileNotFoundError(f"{filename} not found")
+    resolved = _resolve_procar(filename)
 
     first = None
     nspin = 0
-    with _open_procar(filename) as fh:
+    with _open_procar(resolved) as fh:
         for line in fh:
             if "k-points" in line and "bands" in line:
                 nspin += 1
                 if first is None:
-                    nums = [int(x) for x in re.findall(r"\d+", line)]
-                    if len(nums) < 3:
-                        raise ValueError(
-                            "PROCAR header does not contain k-points, bands, and ions")
-                    first = nums[:3]
+                    first = _parse_header_counts(line)
             elif first is not None and nspin >= 2:
                 break
 
@@ -36,61 +87,94 @@ def read_procar_header(filename="PROCAR"):
     return nkpts, nbands, natoms, min(max(nspin, 1), 2)
 
 
-def _open_procar(filename):
-    if filename.endswith(".gz"):
-        import gzip
-        return gzip.open(filename, "rt", errors="replace")
-    return open(filename, "r", errors="replace")
+def read_procar(filename="PROCAR", wanted_bands=None, return_seen=False):
+    """Stream a PROCAR in a single pass and extract per-atom charge projections.
 
-
-def read_procar(filename="PROCAR", wanted_bands=None):
-    """Stream a PROCAR and extract per-atom charge projections.
-
-    Returns (proj, energies, weights, nkpts, nbands, natoms, nspin) where
+    Returns (proj, energies, weights, nkpts, nbands, natoms, nspin) — or an
+    8-tuple appending `bands_seen` when ``return_seen=True`` — where
     proj[spin][ik][ib] is a list of natoms per-atom weights (empty for bands
     that were not requested) and energies[spin][ik][ib] is the eigenvalue.
 
     `wanted_bands` is a set of 0-indexed band numbers; anything else is skipped
     without being stored, which keeps memory flat on large files.
 
-    Handles ISPIN=2, where the whole set of k-point blocks repeats, and
-    non-collinear runs, where each band carries four ion blocks (charge, then
-    mx/my/mz) of which only the first is the charge density.
+    Handles ISPIN=2 (discovering the second spin channel dynamically during the
+    single pass), non-collinear runs (ignoring mx/my/mz blocks even when
+    NIONS == 1 omits "tot" rows), LORBIT=12 phase blocks, fused energy columns
+    (e.g. ``energy-1234.56789012``), and truncated/overrun files.
     """
-    nkpts, nbands, natoms, nspin = read_procar_header(filename)
+    resolved = _resolve_procar(filename)
 
-    proj = [[[[] for _ in range(nbands)] for _ in range(nkpts)]
-            for _ in range(nspin)]
-    energies = [[[0.0 for _ in range(nbands)] for _ in range(nkpts)]
-                for _ in range(nspin)]
-    weights = [None] * nkpts
+    nkpts = nbands = natoms = 0
+    header_seen = False
+    header_count = 0
 
-    re_weight = re.compile(r"weight\s*=\s*([-+0-9.eEdD]+)")
+    proj = []
+    energies = []
+    bands_seen = []
+    weights = []
 
-    kcount = -1
-    isp = ik = ib = -1
+    cur_spin = -1
+    spin_kcount = 0
+    ik = ib = -1
     in_charge_block = False      # only the first ion block per band is charge
-    overrun = bad_rows = bad_energies = 0
+    ion_rows_in_band = 0
+    overrun = extra_headers = bad_rows = bad_energies = 0
 
-    with _open_procar(filename) as fh:
+    with _open_procar(resolved) as fh:
         for raw in fh:
             line = raw.strip()
             if not line:
                 continue
 
+            if "k-points" in line and "bands" in line:
+                header_count += 1
+                if not header_seen:
+                    nkpts, nbands, natoms = _parse_header_counts(line)
+                    header_seen = True
+                    weights = [None] * nkpts
+                    proj.append([[[] for _ in range(nbands)] for _ in range(nkpts)])
+                    energies.append([[0.0 for _ in range(nbands)] for _ in range(nkpts)])
+                    bands_seen.append([0] * nkpts)
+                    cur_spin = 0
+                    spin_kcount = 0
+                    ik = ib = -1
+                    in_charge_block = False
+                    ion_rows_in_band = 0
+                elif header_count == 2:
+                    proj.append([[[] for _ in range(nbands)] for _ in range(nkpts)])
+                    energies.append([[0.0 for _ in range(nbands)] for _ in range(nkpts)])
+                    bands_seen.append([0] * nkpts)
+                    cur_spin = 1
+                    spin_kcount = 0
+                    ik = ib = -1
+                    in_charge_block = False
+                    ion_rows_in_band = 0
+                else:
+                    extra_headers += 1
+                    cur_spin = -1
+                    ik = ib = -1
+                    in_charge_block = False
+                continue
+
+            if not header_seen or cur_spin < 0:
+                continue
+
             if line.startswith("k-point"):
-                kcount += 1
-                if kcount >= nspin * nkpts:
+                if spin_kcount >= nkpts:
                     overrun += 1
-                    isp = ik = -1          # refuse to wrap onto earlier data
+                    ik = ib = -1          # refuse to wrap onto earlier data
+                    in_charge_block = False
                     continue
-                isp, ik = divmod(kcount, nkpts)
+                ik = spin_kcount
+                spin_kcount += 1
                 ib = -1
                 in_charge_block = False
-                m = re_weight.search(line)
-                if m and isp == 0:
+                ion_rows_in_band = 0
+                m = _RE_WEIGHT.search(line)
+                if m and cur_spin == 0:
                     try:
-                        weights[ik] = float(m.group(1).replace("D", "e").replace("d", "e"))
+                        weights[ik] = _parse_float(m.group(1))
                     except ValueError:
                         pass
                 continue
@@ -101,29 +185,50 @@ def read_procar(filename="PROCAR", wanted_bands=None):
             if line.startswith("band"):
                 ib += 1
                 in_charge_block = True
-                parts = line.split()
-                if len(parts) > 4 and 0 <= ib < nbands:
-                    try:
-                        energies[isp][ik][ib] = float(parts[4])
-                    except ValueError:
+                ion_rows_in_band = 0
+                if 0 <= ib < nbands and (wanted_bands is None or ib in wanted_bands):
+                    me = _RE_ENERGY.search(line)
+                    if me:
+                        try:
+                            energies[cur_spin][ik][ib] = _parse_float(me.group(1))
+                        except ValueError:
+                            bad_energies += 1
+                    else:
                         bad_energies += 1
                 continue
 
             # A "tot" line closes the charge block; later blocks are mx/my/mz
             # or phase factors and must not be mixed into the charge weights.
             if line.startswith("tot"):
+                if in_charge_block and 0 <= ib < nbands and ion_rows_in_band > 0:
+                    if ib + 1 > bands_seen[cur_spin][ik]:
+                        bands_seen[cur_spin][ik] = ib + 1
                 in_charge_block = False
                 continue
 
-            if (in_charge_block and line[0].isdigit()
-                    and 0 <= ib < nbands
-                    and (wanted_bands is None or ib in wanted_bands)):
-                parts = line.split()
-                try:
-                    proj[isp][ik][ib].append(float(parts[-1]))
-                except (ValueError, IndexError):
-                    bad_rows += 1
+            if in_charge_block and line[0].isdigit():
+                ion_rows_in_band += 1
+                if 0 <= ib < nbands and (wanted_bands is None or ib in wanted_bands):
+                    parts = line.split()
+                    try:
+                        proj[cur_spin][ik][ib].append(_parse_float(parts[-1]))
+                    except (ValueError, IndexError):
+                        bad_rows += 1
+                # Stop after `natoms` rows so NIONS == 1 (where VASP omits "tot")
+                # never mixes subsequent mx/my/mz or LORBIT=12 phase blocks into charge.
+                if ion_rows_in_band >= natoms:
+                    if 0 <= ib < nbands and ib + 1 > bands_seen[cur_spin][ik]:
+                        bands_seen[cur_spin][ik] = ib + 1
+                    in_charge_block = False
 
+    if not header_seen:
+        raise ValueError("Could not find PROCAR header with k-points/bands/ions")
+
+    nspin = len(proj)
+
+    if extra_headers:
+        print(f"Warning: PROCAR contains {extra_headers} unexpected extra spin "
+              "header(s); extra blocks were ignored.")
     if overrun:
         print(f"Warning: PROCAR holds {overrun} more k-point block(s) than the "
               f"header declares ({nspin} x {nkpts}); the extra blocks were ignored.")
@@ -146,45 +251,74 @@ def read_procar(filename="PROCAR", wanted_bands=None):
         mean_w = sum(parsed) / len(parsed)
         weights = [mean_w if w is None else w for w in weights]
         total = sum(weights)
-        weights = [w / total for w in weights]
+        if total > 0:
+            weights = [w / total for w in weights]
+        else:
+            weights = [1.0 / nkpts] * nkpts
 
+    if return_seen:
+        return proj, energies, weights, nkpts, nbands, natoms, nspin, bands_seen
     return proj, energies, weights, nkpts, nbands, natoms, nspin
 
 
 def compute_ipr_atomic(projections):
     """Compute atomic IPR from atomic projections."""
-    projections = np.array(projections)
-    tot = projections.sum()
+    projections = np.asarray(projections, dtype=float)
+    if projections.size == 0:
+        return 0.0
+    tot = float(projections.sum())
     if tot < 1e-12:
         return 0.0
     weights = projections / tot
-    return np.sum(weights ** 2)
+    return float(np.sum(weights ** 2))
 
 
 def analyze_bands(proj, energies, weights, nkpts, band_indices,
-                  nspin=1, verbose=True):
+                  nspin=1, verbose=True, seen_k=None):
     """Compute k-averaged atomic IPR for selected bands.
 
     The average over k-points is weighted by the k-point weights, so an
-    irreducible-wedge mesh is handled correctly.
+    irreducible-wedge mesh is handled correctly.  When ``seen_k`` (either a
+    ``[nspin][nkpts]`` matrix of bools or completed-band counts) indicates a
+    truncated PROCAR, missing k-points are excluded rather than averaged as 0.
     """
     results = []
     spin_labels = [None] if nspin == 1 else ["up", "dn"]
 
     for isp, spin_label in enumerate(spin_labels):
+        warned_trunc = False
+
         for iband in band_indices:
+            if seen_k is not None:
+                row = seen_k[isp]
+                present_ks = [
+                    ik for ik in range(nkpts)
+                    if (row[ik] is True) or (not isinstance(row[ik], bool) and row[ik] >= iband)
+                ]
+                if len(present_ks) < nkpts and not warned_trunc:
+                    tag_s = "" if spin_label is None else f" (spin {spin_label})"
+                    print(
+                        f"Warning: PROCAR appears truncated{tag_s}: only {len(present_ks)} "
+                        f"of {nkpts} k-point(s) present; averaging over present k-points only."
+                    )
+                    warned_trunc = True
+            else:
+                present_ks = list(range(nkpts))
+
             ipr_k = []
             e_k = []
+            w_k = []
 
             if verbose:
                 tag = f"Band {iband}" if spin_label is None \
                     else f"Band {iband} (spin {spin_label})"
                 print(f"\n{tag}")
 
-            for ik in range(nkpts):
+            for ik in present_ks:
                 ipr = compute_ipr_atomic(proj[isp][ik][iband - 1])
                 ipr_k.append(ipr)
                 e_k.append(energies[isp][ik][iband - 1])
+                w_k.append(weights[ik])
 
                 if verbose:
                     neff = (1 / ipr) if ipr > 0 else 0.0
@@ -196,9 +330,13 @@ def analyze_bands(proj, energies, weights, nkpts, band_indices,
                     )
 
             if ipr_k:
-                w = np.asarray(weights[:len(ipr_k)], dtype=float)
-                avg_ipr = float(np.average(np.asarray(ipr_k), weights=w))
-                avg_e = float(np.average(np.asarray(e_k), weights=w))
+                w = np.asarray(w_k, dtype=float)
+                if float(w.sum()) > 0:
+                    avg_ipr = float(np.average(np.asarray(ipr_k), weights=w))
+                    avg_e = float(np.average(np.asarray(e_k), weights=w))
+                else:
+                    avg_ipr = float(np.mean(ipr_k))
+                    avg_e = float(np.mean(e_k))
             else:
                 avg_ipr = avg_e = 0.0
             neff = (1 / avg_ipr) if avg_ipr > 0 else 0.0
@@ -246,14 +384,24 @@ def print_summary(results):
             print(f"  {band:4d}    {e:10.6f}   {ipr:7.4f}   {neff:8.2f}")
 
 
-def _parse_band_indices(text):
-    tokens = re.split(r"[\s,]+", text.strip())
-    indices = []
-    seen = set()
+def _parse_band_tokens(text):
+    """Parse band specs into a list of (start, end) inclusive tuples."""
+    # Collapse spaces around range hyphens between digits: "5 - 8" -> "5-8"
+    normalized = re.sub(r"(?<=\d)\s*-\s*(?=\d)", "-", text.strip())
+    tokens = re.split(r"[\s,]+", normalized)
+    ranges = []
 
     for token in tokens:
         if not token:
             continue
+        # Plain integer (including negative, so e.g. "-3" is caught as out-of-range)
+        try:
+            i = int(token)
+            ranges.append((i, i))
+            continue
+        except ValueError:
+            pass
+
         if "-" in token:
             parts = token.split("-")
             if len(parts) != 2:
@@ -265,15 +413,29 @@ def _parse_band_indices(text):
                 continue
             if start > end:
                 start, end = end, start
-            for i in range(start, end + 1):
-                if i not in seen:
-                    indices.append(i)
-                    seen.add(i)
-        else:
-            try:
-                i = int(token)
-            except ValueError:
+            ranges.append((start, end))
+
+    return ranges
+
+
+def _parse_band_indices(text, max_band=None):
+    """Parse band index specifications like ``'5 8-10, 12 - 14'`` into unique ints.
+
+    When ``max_band`` is given, ranges are clamped to ``1..max_band`` before
+    expansion so huge spans never exhaust memory.
+    """
+    ranges = _parse_band_tokens(text)
+    indices = []
+    seen = set()
+
+    for start, end in ranges:
+        lo, hi = start, end
+        if max_band is not None:
+            lo = max(lo, 1)
+            hi = min(hi, max_band)
+            if lo > hi:
                 continue
+        for i in range(lo, hi + 1):
             if i not in seen:
                 indices.append(i)
                 seen.add(i)
@@ -281,7 +443,38 @@ def _parse_band_indices(text):
     return indices
 
 
-def _print_procar_info(nkpts, nbands, natoms, nspin):
+def _parse_and_filter_bands(text, nbands):
+    """Parse band text and clamp to 1..nbands without expanding huge out-of-range spans."""
+    ranges = _parse_band_tokens(text)
+    if not ranges:
+        raise ValueError("No valid band indices found.")
+
+    filtered = []
+    seen = set()
+    had_out_of_range = False
+
+    for start, end in ranges:
+        if start < 1 or end > nbands:
+            had_out_of_range = True
+        lo = max(start, 1)
+        hi = min(end, nbands)
+        if lo > hi:
+            continue
+        for i in range(lo, hi + 1):
+            if i not in seen:
+                filtered.append(i)
+                seen.add(i)
+
+    if not filtered:
+        raise ValueError(f"No bands in range 1..{nbands}.")
+
+    if had_out_of_range:
+        print("Warning: some bands were out of range and were skipped.")
+
+    return filtered
+
+
+def _print_procar_info(nkpts, nbands, natoms, nspin=1):
     print("PROCAR info")
     print(f"  k-points : {nkpts}")
     print(f"  bands    : {nbands}")
@@ -308,57 +501,56 @@ def run_ipr(
     output="ipr_procar.dat",
     show_details=False,
 ):
-    """Run IPR analysis without prompting."""
-    nkpts, nbands, natoms, nspin = read_procar_header(procar_file)
-    _print_procar_info(nkpts, nbands, natoms, nspin)
+    """Run IPR analysis without prompting (single streaming pass over PROCAR)."""
+    resolved = _resolve_procar(procar_file)
+    nkpts, nbands, natoms = _read_procar_first_header(resolved)
 
     if not band_text:
+        _print_procar_info(nkpts, nbands, natoms)
         raise ValueError("No band indices provided.")
 
-    band_indices = _parse_band_indices(band_text)
-    if not band_indices:
-        raise ValueError("No valid band indices found.")
+    filtered = _parse_and_filter_bands(band_text, nbands)
 
-    filtered = _filter_band_indices(band_indices, nbands)
-    proj, energies, weights, nkpts, nbands, natoms, nspin = read_procar(
-        procar_file, wanted_bands={b - 1 for b in filtered})
-    results = analyze_bands(proj, energies, weights, nkpts, filtered,
-                            nspin=nspin, verbose=show_details)
+    proj, energies, weights, nkpts, nbands, natoms, nspin, bands_seen = read_procar(
+        resolved, wanted_bands={b - 1 for b in filtered}, return_seen=True
+    )
+    _print_procar_info(nkpts, nbands, natoms, nspin)
+
+    results = analyze_bands(
+        proj, energies, weights, nkpts, filtered,
+        nspin=nspin, verbose=show_details, seen_k=bands_seen,
+    )
     if not show_details:
         print_summary(results)
     save_results(results, output)
     return results
 
 
-def run_ipr_interactive(procar_file="PROCAR", output="ipr_procar.dat"):
-    """Interactive IPR workflow."""
-    try:
-        nkpts, nbands, natoms, nspin = read_procar_header(procar_file)
-    except Exception as e:
-        print(f"Error: {e}")
-        return
-
-    _print_procar_info(nkpts, nbands, natoms, nspin)
+def run_ipr_interactive(procar_file="PROCAR", output="ipr_procar.dat", show_details=None):
+    """Interactive IPR workflow (O(1) header check, then one streaming pass)."""
+    resolved = _resolve_procar(procar_file)
+    nkpts, nbands, natoms = _read_procar_first_header(resolved)
+    _print_procar_info(nkpts, nbands, natoms)
 
     band_text = input("Band indices (e.g., 5 6 7 or 5-7): ").strip()
     if not band_text:
-        print("No band indices provided.")
-        return
+        raise ValueError("No band indices provided.")
 
-    show_details = input("Show per-k-point values? [y/N]: ").strip().lower() == "y"
+    if show_details is None:
+        show_details = input("Show per-k-point values? [y/N]: ").strip().lower() == "y"
 
-    try:
-        band_indices = _parse_band_indices(band_text)
-        if not band_indices:
-            raise ValueError("No valid band indices found.")
+    filtered = _parse_and_filter_bands(band_text, nbands)
+    proj, energies, weights, nkpts, nbands, natoms, nspin, bands_seen = read_procar(
+        resolved, wanted_bands={b - 1 for b in filtered}, return_seen=True
+    )
+    if nspin == 2:
+        print("  spin     : collinear (2 channels)")
 
-        filtered = _filter_band_indices(band_indices, nbands)
-        proj, energies, weights, nkpts, nbands, natoms, nspin = read_procar(
-            procar_file, wanted_bands={b - 1 for b in filtered})
-        results = analyze_bands(proj, energies, weights, nkpts, filtered,
-                                nspin=nspin, verbose=show_details)
-        if not show_details:
-            print_summary(results)
-        save_results(results, output)
-    except Exception as e:
-        print(f"Error: {e}")
+    results = analyze_bands(
+        proj, energies, weights, nkpts, filtered,
+        nspin=nspin, verbose=show_details, seen_k=bands_seen,
+    )
+    if not show_details:
+        print_summary(results)
+    save_results(results, output)
+    return results
